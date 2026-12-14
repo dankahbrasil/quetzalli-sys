@@ -42,10 +42,9 @@ Ficam de fora (só listar no resumo): B2B (cliente PJ no Tiny, categoria EVENTO,
 2. **Espelhar Shopify x Tiny** (`tiny_pedido_por_numero_shopify`): itens e quantidades, total, frete, forma de envio, cliente (nome, CPF), endereço (número, complemento, bairro, CEP).
    * Pago há mais de 4 horas e ausente no Tiny: pendência "não importado".
    * Cancelado no Shopify e aberto no Tiny: pendência "cancelar no Tiny" (não cancele).
-   * Nome ou CPF do cliente, SKU, quantidade, itens faltando ou sobrando, forma de envio em branco ou diferente do Shopify: nunca corrigir; pendência com a descrição exata. Exceção: frete do Shopify "Sedex 12" (Frenet, código 03140) entra no Tiny como Olist Envios sem forma de frete; esse caso é corrigido no passo 3 para Correios / SEDEX.
+   * Nome ou CPF do cliente, SKU, quantidade, itens faltando ou sobrando, forma de envio em branco ou diferente do Shopify: nunca corrigir; pendência com a descrição exata.
 3. **Corrigir** com `tiny_corrigir_pedido_b2c`, passando `valorShopify` (total pago) e, quando o endereço do Tiny estiver errado, `endereco` com `numero`, `complemento` e `bairro` tirados do Shopify (número do `address1`; complemento do primeiro trecho do `address2`; bairro do último trecho, sem repetir o bairro no complemento).
-   * Frete "Sedex 12" no Shopify: passe também `trocarParaSedex: true`.
-   * Rode a prévia. Confira que as mudanças são só preços ÷ 1,195, frete, desconto, outras despesas, depósito, os campos de endereço pedidos e, se pedido, o envio para Correios / SEDEX, e que o `totalEstimado` é igual ao Shopify ou até R$ 0,01 abaixo. Então confirme.
+   * Rode a prévia. Confira que as mudanças são só preços ÷ 1,195, frete, desconto, outras despesas, depósito e os campos de endereço pedidos, e que o `totalEstimado` é igual ao Shopify ou até R$ 0,01 abaixo. Então confirme.
    * Se a resposta vier com `ok: false`, `bloqueios`, `erro` ou `verificacao` diferente de "ok": não siga com o pedido; pendência com o texto devolvido.
    * `nadaAFazer: true`: siga.
    * Observações e parcelas que não fecham: `tiny_atualizar_pedido`.
@@ -63,6 +62,7 @@ Ficam de fora (só listar no resumo): B2B (cliente PJ no Tiny, categoria EVENTO,
 * Cancelar ou inutilizar NF, cancelar ou excluir pedido, alterar preço de produto, lista de preço ou cadastro de cliente.
 * Alterar qualquer coisa no Shopify.
 * Emitir ou corrigir pedido B2B.
+* Usar `trocarParaSedex` (só com pedido explícito do Ken, caso a caso).
 * Concluir expedição, gerar etiqueta, PLP ou coleta.
 
 ## Resumo final (sempre)

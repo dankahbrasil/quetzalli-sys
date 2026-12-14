@@ -461,7 +461,7 @@ export const ferramentas: Ferramenta[] = [
   {
     name: 'tiny_corrigir_pedido_b2c',
     description:
-      'ESCRITA. Corrige pedido B2C (pessoa física) importado do Shopify, situação 0 ou 3 e sem NF: divide preços, frete, desconto e outras despesas por 1,195 (IPI por fora) para o total ficar igual ao Shopify ou até R$ 0,01 abaixo, põe o depósito Grupo K e, se informado, corrige número, complemento e bairro do endereço. Com trocarParaSedex: true, troca o envio para Correios / SEDEX (pedidos que vieram do Shopify como "Sedex 12"). Não mexe em cliente, SKU, quantidades nem no cadastro. Relê e verifica depois de salvar. Sem confirmar: true, só mostra a prévia.',
+      'ESCRITA. Corrige pedido B2C (pessoa física) importado do Shopify, situação 0 ou 3 e sem NF: divide preços, frete, desconto e outras despesas por 1,195 (IPI por fora) para o total ficar igual ao Shopify ou até R$ 0,01 abaixo, põe o depósito Grupo K e, se informado, corrige número, complemento e bairro do endereço. trocarParaSedex: true troca o envio para Correios / SEDEX: uso pontual, só quando o Ken pedir, nunca na rotina. Não mexe em cliente, SKU, quantidades nem no cadastro. Relê e verifica depois de salvar. Sem confirmar: true, só mostra a prévia.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -471,7 +471,7 @@ export const ferramentas: Ferramenta[] = [
           type: 'object', description: 'Opcional: valores certos vindos do Shopify',
           properties: { numero: { type: 'string' }, complemento: { type: 'string' }, bairro: { type: 'string' } },
         },
-        trocarParaSedex: { type: 'boolean', description: 'true quando o frete do Shopify é "Sedex 12": troca para Correios / SEDEX' },
+        trocarParaSedex: { type: 'boolean', description: 'Uso pontual, só com pedido do Ken: troca o envio para Correios / SEDEX' },
         confirmar: { type: 'boolean' },
       },
       required: ['idPedido', 'valorShopify'],
