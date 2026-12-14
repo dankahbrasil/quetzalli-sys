@@ -101,3 +101,22 @@ test('modo de envio e volumes Olist', () => {
   assert.deepEqual(volumesOlist(18), { caixa: 6, quantidade: 3 });
   assert.ok('erro' in volumesOlist(8));
 });
+
+import { montarCorrecaoPreco, totalComIpi as _tot, somaProdutos as _soma } from '../src/regras.ts';
+test('correção por preço com 4 casas fecha em centavos com quantidades 2 a 6 (varredura)', () => {
+  let falhas = 0, casos = 0;
+  for (const q1 of [1, 2, 3, 4, 5, 6]) for (const q2 of [0, 1, 2, 3]) for (const desc of [0, 9.9, 15.48, 31.17, 93.65]) for (const frete of [0, 8.68, 15]) {
+    const itens = [{ idProduto: 1, sku: 'A', descricao: '', quantidade: q1, valorUnitario: 89.9 }];
+    if (q2) itens.push({ idProduto: 2, sku: 'B', descricao: '', quantidade: q2, valorUnitario: 64.9 });
+    const bruto = _soma(itens) + frete - desc;
+    for (const S of [Math.round(bruto * 100) / 100, Math.round((bruto - 0.37) * 100) / 100]) {
+      casos++;
+      const r: any = montarCorrecaoPreco({ itens, frete, outras: 0, desconto: desc }, S);
+      if ('erro' in r) { falhas++; continue; }
+      const t = _tot({ produtos: _soma(r.itens), frete, outras: 0, desconto: desc });
+      assert.ok(t <= S && Math.round((S - t) * 100) <= 1, `S=${S} t=${t}`);
+      assert.equal(r.totalEstimado, t);
+    }
+  }
+  assert.equal(falhas, 0, `${falhas} de ${casos} não fecharam`);
+});

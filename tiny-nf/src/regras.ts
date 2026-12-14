@@ -61,6 +61,10 @@ export function volumesOlist(garrafas: number): { caixa: TamanhoCaixa; quantidad
 }
 
 /** Arredonda para centavos sem o erro de ponto flutuante (1.005 -> 1.01). */
+export function r4(v: number): number {
+  return Math.round((v + Number.EPSILON) * 10000) / 10000;
+}
+
 export function r2(v: number): number {
   return Math.round((v + Number.EPSILON) * 100) / 100;
 }
@@ -321,19 +325,19 @@ export function montarCorrecaoPreco(atual: ValoresPedido, valorShopify: number):
   const alvo = valorShopify / FATOR_IPI + desconto - frete - outras;
   if (!(alvo > 0)) return { erro: `desconto ${desconto} maior que o valor sem IPI; corrigir à mão` };
   const k = alvo / somaAtual;
-  const base = atual.itens.map(i => ({ ...i, valorUnitario: r2(i.valorUnitario * k) }));
-  let melhor: { itens: ItemValor[]; d: number } | null = ok(total(base)) ? { itens: base, d: 0 } : null;
-  if (!melhor) {
-    for (let d = 1; d <= 50 && !melhor; d++) {
-      for (const sinal of [1, -1]) {
-        for (let j = 0; j < base.length && !melhor; j++) {
-          const it = base.map((x, n) => n === j ? { ...x, valorUnitario: r2(x.valorUnitario + sinal * d / 100) } : x);
-          if (it[j].valorUnitario > 0 && ok(total(it))) melhor = { itens: it, d };
+  // Tenta preço com 2 casas; se não fechar, 4 casas (como no B2B): o total da linha
+  // (qtd x preço, arredondado em centavos) fica ajustável de centavo em centavo.
+  for (const [arred, passo, passos] of [[r2, 0.01, 50], [r4, 0.0001, 2000]] as const) {
+    const base = atual.itens.map(i => ({ ...i, valorUnitario: arred(i.valorUnitario * k) }));
+    if (ok(total(base))) return { itens: base, totalEstimado: total(base) };
+    for (let d = 1; d <= passos; d++) {
+      for (const sinal of [-1, 1]) {
+        for (let j = 0; j < base.length; j++) {
+          const it = base.map((x, n) => n === j ? { ...x, valorUnitario: arred(x.valorUnitario + sinal * d * passo) } : x);
+          if (it[j].valorUnitario > 0 && ok(total(it))) return { itens: it, totalEstimado: total(it) };
         }
-        if (melhor) break;
       }
     }
   }
-  if (!melhor) return { erro: 'preço não fecha com o Shopify em centavos (quantidades altas); corrigir à mão' };
-  return { itens: melhor.itens, totalEstimado: total(melhor.itens) };
+  return { erro: 'preço não fecha com o Shopify em centavos; corrigir à mão' };
 }

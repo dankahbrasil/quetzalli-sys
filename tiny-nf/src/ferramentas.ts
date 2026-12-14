@@ -8,7 +8,7 @@
 //   tiny_criar_expedicao      agrupamento de expedição com a caixa certa em cada NF (sem concluir)
 
 import {
-  CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio,
+  CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio, r4,
   montarCorrecao, montarCorrecaoPreco, planoDesmembramento, r2, somaConfere, volumesOlist, type ItemValor, type Parte, type ValoresPedido,
 } from './regras.ts';
 import { Tiny } from './tiny.ts';
@@ -164,7 +164,7 @@ function verificarPedido(antes: any, depois: any, esperado: ValoresPedido, ender
   if (depois.deposito?.nome !== DEPOSITO_PADRAO) erros.push(`depósito ficou "${depois.deposito?.nome}"`);
   if (![0, 3].includes(Number(depois.situacao))) erros.push(`situação ficou ${depois.situacao}`);
   const itensDepois = valoresDoPedido(depois);
-  const chave = (i: ItemValor) => `${i.sku}|${i.quantidade}|${r2(i.valorUnitario).toFixed(2)}`;
+  const chave = (i: ItemValor) => `${i.sku}|${i.quantidade}|${r4(i.valorUnitario).toFixed(4)}`;
   const a = esperado.itens.map(chave).sort().join(',');
   const b = itensDepois.itens.map(chave).sort().join(',');
   if (a !== b) erros.push(`itens diferentes do esperado (esperado ${a}; ficou ${b})`);
