@@ -1,0 +1,460 @@
+// Três ferramentas novas para o conector Tiny_Quetzalli, no mesmo padrão das existentes:
+// sem `confirmar: true` só devolvem a prévia; com `confirmar: true` executam, releem o
+// pedido ou a nota pela API e devolvem a verificação campo a campo.
+//
+//   tiny_corrigir_pedido_b2c  preço, frete e desconto ÷ 1,195, depósito Grupo K e endereço
+//   tiny_desmembrar_pedido    pedido acima de 6 garrafas em partes de até 6 (uma NF por caixa)
+//   tiny_criar_expedicao      agrupamento de expedição com a caixa certa em cada NF (sem concluir)
+
+import {
+  DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, montarCorrecao,
+  planoDesmembramento, r2, somaConfere, type ItemValor, type Parte, type ValoresPedido,
+} from './regras.ts';
+import { Tiny } from './tiny.ts';
+
+export interface Mudanca { campo: string; de: unknown; para: unknown }
+
+export interface Ferramenta {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  handler: (args: any, tiny: Tiny) => Promise<unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Utilitários
+
+function valoresDoPedido(p: any): ValoresPedido {
+  return {
+    itens: (p.itens ?? []).map((i: any): ItemValor => ({
+      idProduto: i.produto?.id,
+      sku: i.produto?.sku ?? i.produto?.codigo ?? '',
+      descricao: i.produto?.descricao ?? '',
+      quantidade: Number(i.quantidade),
+      valorUnitario: Number(i.valorUnitario),
+    })),
+    frete: Number(p.valorFrete ?? 0),
+    desconto: Number(p.valorDesconto ?? 0),
+    outras: Number(p.valorOutrasDespesas ?? 0),
+  };
+}
+
+/** Motivos para a ferramenta não mexer no pedido (B2B, já faturado, outro canal...). */
+function bloqueiosB2C(p: any): string[] {
+  const b: string[] = [];
+  if (![0, 3].includes(Number(p.situacao))) b.push(`situação ${p.situacao} (só Aberta 0 ou Aprovada 3)`);
+  if (p.idNotaFiscal && Number(p.idNotaFiscal) !== 0) b.push(`pedido já tem NF (id ${p.idNotaFiscal})`);
+  if (p.cliente?.tipoPessoa !== 'F') b.push('cliente não é pessoa física (B2B é manual)');
+  if ((p.ecommerce?.nome ?? '') !== 'Shopify') b.push(`canal "${p.ecommerce?.nome ?? ''}" não é Shopify`);
+  return b;
+}
+
+function ddmmaaaa(iso: string): string {
+  const [a, m, d] = (iso || '').slice(0, 10).split('-');
+  return a && m && d ? `${d}/${m}/${a}` : '';
+}
+
+const num = (v: number) => r2(v).toFixed(2);
+
+/** Endereço que vale para a NF: entrega, se houver, senão o do cliente no pedido. */
+function enderecoDoPedido(p: any): any {
+  return p.enderecoEntrega ?? p.cliente?.endereco ?? {};
+}
+
+/**
+ * Monta o pedido completo no formato da API v2 (pedido.alterar substitui tudo).
+ * Campos que a v3 não expõe com o código da v2 (forma de envio, frete, pagamento, situação)
+ * vêm do próprio pedido lido pela v2, para não se perderem.
+ */
+function montarPedidoV2(p: any, v2: any, valores: ValoresPedido, extra: {
+  endereco?: { numero?: string; complemento?: string; bairro?: string };
+  observacoes?: string;
+}): any {
+  const c = p.cliente ?? {};
+  const end = { ...(c.endereco ?? {}) };
+  const entrega = p.enderecoEntrega ? { ...p.enderecoEntrega } : null;
+  const alvo = entrega ?? end;
+  if (extra.endereco) {
+    if (extra.endereco.numero !== undefined) alvo.numero = extra.endereco.numero;
+    if (extra.endereco.complemento !== undefined) alvo.complemento = extra.endereco.complemento;
+    if (extra.endereco.bairro !== undefined) alvo.bairro = extra.endereco.bairro;
+  }
+  const pedido: any = {
+    data_pedido: ddmmaaaa(p.data),
+    cliente: {
+      codigo: c.codigo, nome: c.nome, nome_fantasia: c.fantasia, tipo_pessoa: c.tipoPessoa,
+      cpf_cnpj: c.cpfCnpj, ie: c.inscricaoEstadual, rg: c.rg,
+      endereco: end.endereco, numero: end.numero, complemento: end.complemento, bairro: end.bairro,
+      cep: end.cep, cidade: end.municipio, uf: end.uf, fone: c.telefone, email: c.email,
+      atualizar_cliente: 'N', // nunca altera o cadastro do cliente
+    },
+    itens: valores.itens.map(i => ({
+      item: { id_produto: i.idProduto, codigo: i.sku, descricao: i.descricao, unidade: 'UN',
+        quantidade: String(i.quantidade), valor_unitario: num(i.valorUnitario) },
+    })),
+    marcadores: (p.marcadores ?? []).map((m: any) => ({ marcador: { descricao: m.descricao } })),
+    forma_pagamento: v2?.forma_pagamento,
+    meio_pagamento: v2?.meio_pagamento,
+    nome_transportador: v2?.nome_transportador,
+    frete_por_conta: v2?.frete_por_conta,
+    forma_envio: v2?.forma_envio,
+    forma_frete: v2?.forma_frete,
+    valor_frete: num(valores.frete),
+    valor_desconto: num(valores.desconto),
+    outras_despesas: num(valores.outras),
+    obs: extra.observacoes ?? p.observacoes ?? '',
+    obs_internas: p.observacoesInternas ?? '',
+    numero_ordem_compra: p.numeroOrdemCompra ?? '',
+    numero_pedido_ecommerce: p.ecommerce?.numeroPedidoEcommerce,
+    id_ecommerce: p.ecommerce?.id,
+    id_natureza_operacao: p.naturezaOperacao?.id ? String(p.naturezaOperacao.id) : undefined,
+    nome_deposito: DEPOSITO_PADRAO,
+    situacao: v2?.situacao,
+  };
+  if (entrega) {
+    pedido.endereco_entrega = {
+      tipo_pessoa: entrega.tipoPessoa, cpf_cnpj: entrega.cpfCnpj, endereco: entrega.endereco,
+      numero: entrega.numero, complemento: entrega.complemento, bairro: entrega.bairro, cep: entrega.cep,
+      cidade: entrega.municipio, uf: entrega.uf, fone: entrega.telefone, nome_destinatario: entrega.nomeDestinatario,
+    };
+  }
+  if (p.vendedor?.id) pedido.id_vendedor = p.vendedor.id;
+  return pedido;
+}
+
+/** Deixa uma parcela única com o total que o Tiny calculou, mantendo forma e meio de recebimento. */
+async function acertarParcelas(tiny: Tiny, p: any): Promise<Mudanca | null> {
+  const total = Number(p.valorTotalPedido);
+  const parcelas = p.pagamento?.parcelas ?? [];
+  const soma = r2(parcelas.reduce((s: number, x: any) => s + Number(x.valor), 0));
+  if (parcelas.length === 1 && soma === total) return null;
+  const base = parcelas[0] ?? {};
+  await tiny.atualizarPedido(p.id, {
+    pagamento: {
+      parcelas: [{
+        dias: base.dias ?? 0,
+        valor: total,
+        formaRecebimento: { id: base.formaRecebimento?.id ?? p.pagamento?.formaRecebimento?.id },
+        meioPagamento: { id: base.meioPagamento?.id ?? p.pagamento?.meioPagamento?.id },
+      }],
+    },
+  });
+  return { campo: 'parcelas', de: soma, para: total };
+}
+
+/** Confere, depois de salvar, que só mudou o que devia. */
+function verificarPedido(antes: any, depois: any, esperado: ValoresPedido, endereco?: any): string[] {
+  const erros: string[] = [];
+  const igual = (a: unknown, b: unknown) => String(a ?? '') === String(b ?? '');
+  if (!igual(depois.ecommerce?.numeroPedidoEcommerce, antes.ecommerce?.numeroPedidoEcommerce)) erros.push('vínculo com o Shopify mudou');
+  if (!igual(depois.cliente?.cpfCnpj, antes.cliente?.cpfCnpj)) erros.push('CPF do cliente mudou');
+  if (!igual(depois.cliente?.nome, antes.cliente?.nome)) erros.push('nome do cliente mudou');
+  if (!igual(depois.naturezaOperacao?.id, antes.naturezaOperacao?.id)) erros.push('natureza de operação mudou');
+  if (!igual(depois.transportador?.formaEnvio?.id, antes.transportador?.formaEnvio?.id)) erros.push('forma de envio mudou');
+  if (depois.deposito?.nome !== DEPOSITO_PADRAO) erros.push(`depósito ficou "${depois.deposito?.nome}"`);
+  if (![0, 3].includes(Number(depois.situacao))) erros.push(`situação ficou ${depois.situacao}`);
+  const itensDepois = valoresDoPedido(depois);
+  const chave = (i: ItemValor) => `${i.sku}|${i.quantidade}|${r2(i.valorUnitario).toFixed(2)}`;
+  const a = esperado.itens.map(chave).sort().join(',');
+  const b = itensDepois.itens.map(chave).sort().join(',');
+  if (a !== b) erros.push(`itens diferentes do esperado (esperado ${a}; ficou ${b})`);
+  if (r2(itensDepois.desconto) !== r2(esperado.desconto)) erros.push(`desconto ${itensDepois.desconto} (esperado ${esperado.desconto})`);
+  if (r2(itensDepois.frete) !== r2(esperado.frete)) erros.push(`frete ${itensDepois.frete} (esperado ${esperado.frete})`);
+  if (endereco) {
+    const e = enderecoDoPedido(depois);
+    for (const k of ['numero', 'complemento', 'bairro'] as const) {
+      if (endereco[k] !== undefined && !igual(e[k], endereco[k])) erros.push(`${k} do endereço ficou "${e[k]}"`);
+    }
+  }
+  return erros;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Corrigir pedido B2C importado do Shopify
+
+async function corrigirPedidoB2C(args: any, tiny: Tiny) {
+  const id = Number(args.idPedido);
+  const S = Number(args.valorShopify);
+  if (!id || !(S > 0)) return { ok: false, erro: 'Informe idPedido e valorShopify (total pago no Shopify).' };
+
+  const p = await tiny.obterPedido(id);
+  const bloqueios = bloqueiosB2C(p);
+  if (bloqueios.length) return { ok: false, executado: false, bloqueios };
+
+  const atual = valoresDoPedido(p);
+  const diag = diagnosticarTotal(Number(p.valorTotalPedido), S);
+  if (diag === 'nao_reconhecido') {
+    return { ok: false, executado: false, erro: `Total do Tiny ${p.valorTotalPedido} não é o Shopify ${S} nem o Shopify com IPI por cima. Conferir itens e valores à mão.` };
+  }
+
+  const mudancas: Mudanca[] = [];
+  let novos: ValoresPedido = atual;
+  let totalEstimado = Number(p.valorTotalPedido);
+  if (diag === 'ipi_por_cima') {
+    const c = montarCorrecao(atual, S);
+    novos = c;
+    totalEstimado = c.totalEstimado;
+    atual.itens.forEach((it, k) => mudancas.push({ campo: `preço ${it.sku}`, de: it.valorUnitario, para: c.itens[k].valorUnitario }));
+    if (atual.frete !== c.frete) mudancas.push({ campo: 'frete', de: atual.frete, para: c.frete });
+    if (atual.desconto !== c.desconto) mudancas.push({ campo: 'desconto', de: atual.desconto, para: c.desconto });
+    if (atual.outras !== c.outras) mudancas.push({ campo: 'outras despesas', de: atual.outras, para: c.outras });
+  }
+  if (p.deposito?.nome !== DEPOSITO_PADRAO) mudancas.push({ campo: 'depósito', de: p.deposito?.nome, para: DEPOSITO_PADRAO });
+  let endereco: any;
+  if (args.endereco) {
+    const e = enderecoDoPedido(p);
+    endereco = {};
+    for (const k of ['numero', 'complemento', 'bairro'] as const) {
+      const novo = args.endereco[k];
+      if (novo !== undefined && String(novo) !== String(e[k] ?? '')) {
+        endereco[k] = String(novo);
+        mudancas.push({ campo: `endereço ${k}`, de: e[k], para: novo });
+      }
+    }
+    if (!Object.keys(endereco).length) endereco = undefined;
+  }
+
+  const resumo = {
+    pedido: p.numeroPedido, shopify: p.ecommerce?.numeroPedidoEcommerce, cliente: p.cliente?.nome,
+    totalAtual: Number(p.valorTotalPedido), totalShopify: S, totalEstimado,
+  };
+  if (!mudancas.length) return { ok: true, executado: false, nadaAFazer: true, ...resumo };
+  if (args.confirmar !== true) return { ok: true, executado: false, previa: true, ...resumo, mudancas };
+
+  const v2 = await tiny.obterPedidoV2(id);
+  let pedidoV2 = montarPedidoV2(p, v2, novos, { endereco });
+  await tiny.alterarPedidoV2(id, pedidoV2);
+  let depois = await tiny.obterPedido(id);
+
+  // Se o arredondamento do Tiny passou do Shopify, tira 1 centavo por vez do desconto (até 3).
+  for (let i = 0; i < 3 && Number(depois.valorTotalPedido) > S; i++) {
+    novos = { ...novos, desconto: r2(novos.desconto + 0.01) };
+    pedidoV2 = montarPedidoV2(p, v2, novos, { endereco });
+    await tiny.alterarPedidoV2(id, pedidoV2);
+    depois = await tiny.obterPedido(id);
+    mudancas.push({ campo: 'desconto (centavos)', de: r2(novos.desconto - 0.01), para: novos.desconto });
+  }
+  const parcelas = await acertarParcelas(tiny, depois);
+  if (parcelas) { mudancas.push(parcelas); depois = await tiny.obterPedido(id); }
+
+  const erros = verificarPedido(p, depois, novos, endereco);
+  const diagDepois = diagnosticarTotal(Number(depois.valorTotalPedido), S);
+  if (diagDepois !== 'correto') erros.push(`total ficou ${depois.valorTotalPedido} (Shopify ${S})`);
+  return {
+    ok: erros.length === 0, executado: true, ...resumo, totalFinal: Number(depois.valorTotalPedido), mudancas,
+    verificacao: erros.length ? erros : 'ok',
+    ...(erros.length ? { atencao: 'Pedido alterado mas a verificação falhou: NÃO gerar NF; pendência para o Ken.' } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Separar pedido acima de 6 garrafas
+
+async function desmembrarPedido(args: any, tiny: Tiny) {
+  const id = Number(args.idPedido);
+  const S = Number(args.valorShopify);
+  if (!id || !(S > 0)) return { ok: false, erro: 'Informe idPedido e valorShopify (total pago no Shopify).' };
+
+  const p = await tiny.obterPedido(id);
+  const bloqueios = bloqueiosB2C(p);
+  if (bloqueios.length) return { ok: false, executado: false, bloqueios };
+  if (diagnosticarTotal(Number(p.valorTotalPedido), S) !== 'correto') {
+    return { ok: false, executado: false, erro: 'Total do pedido ainda não bate com o Shopify: rode tiny_corrigir_pedido_b2c antes.' };
+  }
+  const valores = valoresDoPedido(p);
+  const { garrafas, desconhecidos } = contarGarrafas(valores.itens);
+  if (desconhecidos.length) return { ok: false, executado: false, erro: `SKU sem composição conhecida: ${desconhecidos.join(', ')}` };
+  if (garrafas <= 6) return { ok: true, executado: false, nadaAFazer: true, garrafas, caixa: caixaPara(garrafas) };
+
+  let partes: Parte[];
+  try { partes = planoDesmembramento(valores, S); } catch (e: any) { return { ok: false, executado: false, erro: e.message }; }
+  const n = partes.length;
+  const shopify = p.ecommerce?.numeroPedidoEcommerce;
+  const confere = somaConfere(partes.map(x => x.totalEstimado), S);
+  const previa = partes.map(x => ({
+    parte: `${x.indice}/${n}`, garrafas: x.garrafas, caixa: `caixa de ${x.caixa}`,
+    itens: x.itens.map(i => `${i.quantidade}x ${i.sku}`), frete: x.frete, desconto: x.desconto, totalEstimado: x.totalEstimado,
+  }));
+  if (!confere) return { ok: false, executado: false, erro: 'Soma das partes não fecha com o Shopify', partes: previa };
+  if (args.confirmar !== true) {
+    return { ok: true, executado: false, previa: true, pedido: p.numeroPedido, shopify, garrafas, partes: previa, confere };
+  }
+
+  const feitos: any[] = [];
+  try {
+    // Parte 1 fica no pedido original (com o vínculo do Shopify, frete e resto do desconto).
+    const p1 = partes[0];
+    const obs1 = `${p.observacoes ?? ''} - Parte 1/${n} do pedido Shopify #${shopify}`.trim();
+    const v2 = await tiny.obterPedidoV2(id);
+    await tiny.alterarPedidoV2(id, montarPedidoV2(p, v2, p1, { observacoes: obs1 }));
+    let d1 = await tiny.obterPedido(id);
+    await acertarParcelas(tiny, d1);
+    d1 = await tiny.obterPedido(id);
+    feitos.push({ parte: `1/${n}`, idPedido: id, numero: d1.numeroPedido, total: Number(d1.valorTotalPedido), caixa: `caixa de ${p1.caixa}` });
+
+    const end = enderecoDoPedido(p);
+    for (const x of partes.slice(1)) {
+      const corpo = {
+        data: p.data,
+        situacao: Number(p.situacao),
+        idContato: p.cliente?.id,
+        naturezaOperacao: { id: p.naturezaOperacao?.id },
+        deposito: { id: p.deposito?.id },
+        transportador: {
+          id: p.transportador?.id, fretePorConta: p.transportador?.fretePorConta,
+          formaEnvio: { id: p.transportador?.formaEnvio?.id }, formaFrete: { id: p.transportador?.formaFrete?.id },
+        },
+        enderecoEntrega: {
+          endereco: end.endereco, numero: end.numero, complemento: end.complemento, bairro: end.bairro,
+          municipio: end.municipio, cep: end.cep, uf: end.uf, pais: end.pais,
+          nomeDestinatario: p.cliente?.nome, cpfCnpj: p.cliente?.cpfCnpj, tipoPessoa: p.cliente?.tipoPessoa,
+        },
+        itens: x.itens.map(i => ({ produto: { id: i.idProduto, tipo: 'P' }, quantidade: i.quantidade, valorUnitario: i.valorUnitario })),
+        valorDesconto: x.desconto, valorFrete: 0, valorOutrasDespesas: 0,
+        numeroOrdemCompra: p.numeroOrdemCompra,
+        observacoes: `${p.observacoes ?? ''} - Parte ${x.indice}/${n} do pedido Shopify #${shopify}`.trim(),
+        observacoesInternas: `Parte ${x.indice}/${n} do pedido ${p.numeroPedido}, criada pelo faturamento automático.`,
+        pagamento: {
+          formaRecebimento: { id: p.pagamento?.formaRecebimento?.id },
+          meioPagamento: { id: p.pagamento?.meioPagamento?.id },
+          categoria: p.pagamento?.categoria?.id ? { id: p.pagamento.categoria.id } : undefined,
+          parcelas: [{ dias: 0, valor: x.totalEstimado,
+            formaRecebimento: { id: p.pagamento?.formaRecebimento?.id }, meioPagamento: { id: p.pagamento?.meioPagamento?.id } }],
+        },
+      };
+      const criado = await tiny.criarPedido(corpo);
+      let dk = await tiny.obterPedido(criado.id);
+      await acertarParcelas(tiny, dk);
+      dk = await tiny.obterPedido(criado.id);
+      feitos.push({ parte: `${x.indice}/${n}`, idPedido: criado.id, numero: dk.numeroPedido, total: Number(dk.valorTotalPedido), caixa: `caixa de ${x.caixa}` });
+    }
+  } catch (e: any) {
+    return { ok: false, executado: 'parcial', erro: e.message, feitos,
+      atencao: 'Separação interrompida no meio: NÃO gerar NF; conferir o pedido original e as partes criadas.' };
+  }
+
+  const somaOk = somaConfere(feitos.map(f => f.total), S);
+  return {
+    ok: somaOk, executado: true, pedido: p.numeroPedido, shopify, partes: feitos,
+    somaPartes: r2(feitos.reduce((s, f) => s + f.total, 0)), totalShopify: S,
+    verificacao: somaOk ? 'ok' : 'soma das partes diferente do Shopify: NÃO gerar NF',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Criar expedição com a caixa certa
+
+async function criarExpedicao(args: any, tiny: Tiny) {
+  const ids: number[] = (args.idsNotas ?? []).map(Number).filter(Boolean);
+  if (!ids.length) return { ok: false, erro: 'Informe idsNotas.' };
+
+  const prontas: { id: number; numero: string; cliente: string; garrafas: number; caixa: 1 | 2 | 4 | 6; formaEnvio: number }[] = [];
+  const recusadas: { id: number; motivo: string }[] = [];
+  for (const id of ids) {
+    const nf = await tiny.obterNota(id);
+    const motivo =
+      nf.tipo !== 'S' ? 'não é NF de saída'
+      : !['6', '7'].includes(String(nf.situacao)) ? `situação ${nf.situacao} (precisa estar autorizada)`
+      : nf.cliente?.tipoPessoa !== 'F' ? 'cliente não é pessoa física'
+      : Number(nf.qtdVolumes) !== 1 ? `NF com ${nf.qtdVolumes} volumes`
+      : !nf.idFormaEnvio ? 'NF sem forma de envio'
+      : null;
+    if (motivo) { recusadas.push({ id, motivo }); continue; }
+    const { garrafas, desconhecidos } = contarGarrafas((nf.itens ?? []).map((i: any) => ({ sku: i.codigo, quantidade: Number(i.quantidade) })));
+    if (desconhecidos.length) { recusadas.push({ id, motivo: `itens que não são garrafa: ${desconhecidos.join(', ')}` }); continue; }
+    if (garrafas < 1 || garrafas > 6) { recusadas.push({ id, motivo: `${garrafas} garrafas na NF` }); continue; }
+    prontas.push({ id, numero: nf.numero, cliente: nf.cliente?.nome, garrafas, caixa: caixaPara(garrafas), formaEnvio: Number(nf.idFormaEnvio) });
+  }
+
+  const grupos = new Map<number, typeof prontas>();
+  for (const n of prontas) grupos.set(n.formaEnvio, [...(grupos.get(n.formaEnvio) ?? []), n]);
+  const previa = [...grupos.entries()].map(([forma, notas]) => ({
+    idFormaEnvio: forma, notas: notas.map(n => ({ nf: n.numero, cliente: n.cliente, garrafas: n.garrafas, embalagem: EMBALAGENS[n.caixa].nome })),
+  }));
+  if (!prontas.length) return { ok: false, executado: false, recusadas };
+  if (args.confirmar !== true) return { ok: true, executado: false, previa: true, agrupamentos: previa, recusadas };
+
+  const resultado: any[] = [];
+  for (const [forma, notas] of grupos) {
+    const porNota = new Map(notas.map(n => [n.id, n]));
+    const ag = await tiny.criarAgrupamento({ idsNotasFiscais: notas.map(n => n.id) });
+    const det = await tiny.obterAgrupamento(ag.id);
+    const linhas: any[] = [];
+    for (const exp of det.expedicoes ?? []) {
+      const idNota = Number(exp.notaFiscal?.id ?? exp.idObjeto);
+      const n = porNota.get(idNota);
+      if (!n) continue;
+      const e = EMBALAGENS[n.caixa];
+      try {
+        await tiny.alterarExpedicao(ag.id, exp.id, {
+          volume: { embalagem: { id: e.id, tipo: 2 }, largura: e.largura, altura: e.altura, comprimento: e.comprimento,
+            pesoBruto: e.pesoBruto, quantidadeVolumes: 1 },
+        });
+        linhas.push({ nf: n.numero, embalagem: e.nome });
+      } catch (err: any) {
+        linhas.push({ nf: n.numero, erro: `embalagem não definida: ${err.message}` });
+      }
+    }
+    // Relê para confirmar a embalagem gravada.
+    const conf = await tiny.obterAgrupamento(ag.id);
+    for (const exp of conf.expedicoes ?? []) {
+      const n = porNota.get(Number(exp.notaFiscal?.id ?? exp.idObjeto));
+      const linha = n && linhas.find(l => l.nf === n.numero);
+      if (n && linha && !linha.erro && Number(exp.volume?.embalagem?.id) !== EMBALAGENS[n.caixa].id) {
+        linha.erro = `embalagem gravada "${exp.volume?.embalagem?.descricao}" diferente da esperada`;
+      }
+    }
+    resultado.push({ agrupamento: det.identificacao ?? ag.id, idAgrupamento: ag.id, idFormaEnvio: forma, notas: linhas });
+  }
+  const comErro = resultado.flatMap(r => r.notas.filter((l: any) => l.erro));
+  return {
+    ok: comErro.length === 0, executado: true, agrupamentos: resultado, recusadas,
+    observacao: 'Agrupamentos criados e pendentes. Concluir expedição, etiquetas e coleta ficam com o Ken.',
+  };
+}
+
+// ---------------------------------------------------------------------------
+
+export const ferramentas: Ferramenta[] = [
+  {
+    name: 'tiny_corrigir_pedido_b2c',
+    description:
+      'ESCRITA. Corrige pedido B2C (pessoa física) importado do Shopify, situação 0 ou 3 e sem NF: divide preços, frete, desconto e outras despesas por 1,195 (IPI por fora) para o total ficar igual ao Shopify ou até R$ 0,01 abaixo, põe o depósito Grupo K e, se informado, corrige número, complemento e bairro do endereço. Não mexe em cliente, SKU, quantidades, forma de envio nem no cadastro. Relê e verifica depois de salvar. Sem confirmar: true, só mostra a prévia.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        idPedido: { type: 'integer' },
+        valorShopify: { type: 'number', description: 'Total pago no Shopify' },
+        endereco: {
+          type: 'object', description: 'Opcional: valores certos vindos do Shopify',
+          properties: { numero: { type: 'string' }, complemento: { type: 'string' }, bairro: { type: 'string' } },
+        },
+        confirmar: { type: 'boolean' },
+      },
+      required: ['idPedido', 'valorShopify'],
+    },
+    handler: corrigirPedidoB2C,
+  },
+  {
+    name: 'tiny_desmembrar_pedido',
+    description:
+      'ESCRITA. Separa pedido B2C do Shopify com mais de 6 garrafas em partes de até 6 (6 + 6 + resto), uma NF por caixa. A parte 1 fica no pedido original (vínculo com o Shopify, frete e resto do desconto); as demais viram pedidos novos com a observação "Parte k/n do pedido Shopify #X". O pedido precisa estar com o total igual ao Shopify (rode tiny_corrigir_pedido_b2c antes). Sem confirmar: true, só mostra a prévia.',
+    inputSchema: {
+      type: 'object',
+      properties: { idPedido: { type: 'integer' }, valorShopify: { type: 'number' }, confirmar: { type: 'boolean' } },
+      required: ['idPedido', 'valorShopify'],
+    },
+    handler: desmembrarPedido,
+  },
+  {
+    name: 'tiny_criar_expedicao',
+    description:
+      'ESCRITA. Cria agrupamentos de expedição (um por forma de envio) com NFs B2C autorizadas e define em cada uma a Caixa de Transporte QTZ 750 de 1, 2, 4 ou 6 garrafas e 1 volume. Não conclui a expedição nem gera etiqueta. Sem confirmar: true, só mostra a prévia.',
+    inputSchema: {
+      type: 'object',
+      properties: { idsNotas: { type: 'array', items: { type: 'integer' } }, confirmar: { type: 'boolean' } },
+      required: ['idsNotas'],
+    },
+    handler: criarExpedicao,
+  },
+];

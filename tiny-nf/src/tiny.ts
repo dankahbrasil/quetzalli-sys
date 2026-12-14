@@ -1,0 +1,94 @@
+// Cliente mínimo das APIs do Tiny (Olist ERP) usado pelas ferramentas de faturamento.
+// v3 (OAuth, a mesma do conector atual) para ler e para itens, pedidos novos e expedição.
+// v2 (token fixo) só para pedido.obter/pedido.alterar: é o único jeito de mudar desconto,
+// frete, depósito e endereço de um pedido já importado.
+
+export const URL_V3 = 'https://api.tiny.com.br/public-api/v3';
+export const URL_V2 = 'https://api.tiny.com.br/api2';
+
+export interface TinyConfig {
+  /** Devolve o access token OAuth da v3 (o conector atual já faz isso). */
+  tokenV3: () => Promise<string>;
+  /** Token da API v2 (Configurações > Integrações > API no Tiny). Guardar como secret do worker. */
+  tokenV2: string;
+  fetch?: typeof fetch;
+}
+
+export class TinyErro extends Error {
+  status?: number;
+  corpo?: unknown;
+  constructor(msg: string, status?: number, corpo?: unknown) {
+    super(msg);
+    this.status = status;
+    this.corpo = corpo;
+  }
+}
+
+export class Tiny {
+  private f: typeof fetch;
+  private cfg: TinyConfig;
+  constructor(cfg: TinyConfig) {
+    this.cfg = cfg;
+    this.f = cfg.fetch ?? fetch;
+  }
+
+  async v3<T = any>(metodo: 'GET' | 'POST' | 'PUT', caminho: string, corpo?: unknown): Promise<T> {
+    const token = await this.cfg.tokenV3();
+    const r = await this.f(URL_V3 + caminho, {
+      method: metodo,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: corpo === undefined ? undefined : JSON.stringify(corpo),
+    });
+    const texto = await r.text();
+    const json = texto ? safeJson(texto) : null;
+    if (!r.ok) {
+      throw new TinyErro(`Tiny v3 ${metodo} ${caminho}: HTTP ${r.status} ${resumoErro(json) ?? texto.slice(0, 300)}`, r.status, json);
+    }
+    return json as T;
+  }
+
+  async v2<T = any>(servico: string, params: Record<string, string>): Promise<T> {
+    const form = new URLSearchParams({ token: this.cfg.tokenV2, formato: 'json', ...params });
+    const r = await this.f(`${URL_V2}/${servico}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+    const json: any = safeJson(await r.text());
+    const ret = json?.retorno;
+    if (!r.ok || !ret || ret.status !== 'OK') {
+      const erros = (ret?.erros ?? []).map((e: any) => e?.erro ?? JSON.stringify(e)).join('; ');
+      throw new TinyErro(`Tiny v2 ${servico}: ${erros || `HTTP ${r.status}`}`, r.status, json);
+    }
+    return ret as T;
+  }
+
+  obterPedido(id: number) { return this.v3('GET', `/pedidos/${id}`); }
+  obterNota(id: number) { return this.v3('GET', `/notas/${id}`); }
+  criarPedido(corpo: unknown) { return this.v3<{ id: number; numeroPedido: string }>('POST', '/pedidos', corpo); }
+  atualizarPedido(id: number, corpo: unknown) { return this.v3('PUT', `/pedidos/${id}`, corpo); }
+  criarAgrupamento(corpo: unknown) { return this.v3<{ id: number; idsExpedicao: number[] }>('POST', '/expedicao', corpo); }
+  obterAgrupamento(id: number) { return this.v3('GET', `/expedicao/${id}`); }
+  alterarExpedicao(idAgrupamento: number, idExpedicao: number, corpo: unknown) {
+    return this.v3('PUT', `/expedicao/${idAgrupamento}/expedicao/${idExpedicao}`, corpo);
+  }
+
+  async obterPedidoV2(id: number): Promise<any> {
+    const ret = await this.v2('pedido.obter.php', { id: String(id) });
+    return ret.pedido;
+  }
+
+  async alterarPedidoV2(id: number, pedido: unknown): Promise<void> {
+    await this.v2('pedido.alterar.php', { id: String(id), pedido: JSON.stringify({ pedido }) });
+  }
+}
+
+function safeJson(t: string): any {
+  try { return JSON.parse(t); } catch { return null; }
+}
+
+function resumoErro(j: any): string | null {
+  if (!j) return null;
+  const det = Array.isArray(j.detalhes) ? j.detalhes.map((d: any) => `${d.campo}: ${d.mensagem}`).join('; ') : '';
+  return [j.mensagem, det].filter(Boolean).join(' | ') || null;
+}

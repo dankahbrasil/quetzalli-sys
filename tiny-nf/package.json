@@ -1,0 +1,9 @@
+{
+  "name": "quetzalli-tiny-nf",
+  "private": true,
+  "type": "module",
+  "description": "Ferramentas de faturamento sem navegador para o conector Tiny_Quetzalli",
+  "scripts": {
+    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts"
+  }
+}
