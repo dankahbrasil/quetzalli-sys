@@ -453,7 +453,7 @@ async function criarExpedicao(args: any, tiny: Tiny) {
   const ids: number[] = (args.idsNotas ?? []).map(Number).filter(Boolean);
   if (!ids.length) return { ok: false, erro: 'Informe idsNotas.' };
 
-  const prontas: { id: number; numero: string; cliente: string; garrafas: number; caixa: 1 | 2 | 4 | 6; volumes: number; formaEnvio: number; formaFrete: number }[] = [];
+  const prontas: { id: number; numero: string; cliente: string; garrafas: number; caixa: 1 | 2 | 4 | 6; volumes: number; formaEnvio: number; formaFrete: number; transportador: string }[] = [];
   const recusadas: { id: number; motivo: string }[] = [];
   for (const id of ids) {
     const nf = await tiny.obterNota(id);
@@ -468,7 +468,7 @@ async function criarExpedicao(args: any, tiny: Tiny) {
     if (desconhecidos.length) { recusadas.push({ id, motivo: `itens que não são garrafa: ${desconhecidos.join(', ')}` }); continue; }
     if (garrafas < 1) { recusadas.push({ id, motivo: 'NF sem garrafas' }); continue; }
     const modo = modoEnvio(nf.idFormaEnvio);
-    const base = { id, numero: nf.numero, cliente: nf.cliente?.nome, garrafas, formaEnvio: Number(nf.idFormaEnvio), formaFrete: Number(nf.idFormaFrete) || 0 };
+    const base = { id, numero: nf.numero, cliente: nf.cliente?.nome, garrafas, formaEnvio: Number(nf.idFormaEnvio), formaFrete: Number(nf.idFormaFrete) || 0, transportador: String(nf.transportador?.nome ?? '') };
     if (garrafas <= 6) {
       // Uma caixa: vale para Correios, Olist e outras formas.
       if (Number(nf.qtdVolumes) !== 1) { recusadas.push({ id, motivo: `NF com ${nf.qtdVolumes} volumes para ${garrafas} garrafas` }); continue; }
@@ -486,18 +486,25 @@ async function criarExpedicao(args: any, tiny: Tiny) {
     }
   }
 
-  const grupos = new Map<number, typeof prontas>();
-  for (const n of prontas) grupos.set(n.formaEnvio, [...(grupos.get(n.formaEnvio) ?? []), n]);
-  const previa = [...grupos.entries()].map(([forma, notas]) => ({
-    idFormaEnvio: forma, notas: notas.map(n => ({ nf: n.numero, cliente: n.cliente, garrafas: n.garrafas, embalagem: EMBALAGENS[n.caixa].nome, volumes: n.volumes })),
+  // O Tiny só agrupa NFs com a mesma transportadora (na Olist: Pax, Jadlog, J&T... são separadas).
+  const grupos = new Map<string, typeof prontas>();
+  for (const n of prontas) { const k = `${n.formaEnvio}|${n.transportador}`; grupos.set(k, [...(grupos.get(k) ?? []), n]); }
+  const previa = [...grupos.entries()].map(([k, notas]) => ({
+    idFormaEnvio: Number(k.split('|')[0]), transportador: notas[0].transportador, notas: notas.map(n => ({ nf: n.numero, cliente: n.cliente, garrafas: n.garrafas, embalagem: EMBALAGENS[n.caixa].nome, volumes: n.volumes })),
   }));
   if (!prontas.length) return { ok: false, executado: false, recusadas };
   if (args.confirmar !== true) return { ok: true, executado: false, previa: true, agrupamentos: previa, recusadas };
 
   const resultado: any[] = [];
-  for (const [forma, notas] of grupos) {
+  for (const [k, notas] of grupos) {
+    const forma = Number(k.split('|')[0]);
     const porNota = new Map(notas.map(n => [n.id, n]));
-    const ag = await tiny.criarAgrupamento({ idsNotasFiscais: notas.map(n => n.id) });
+    let ag: any;
+    try { ag = await tiny.criarAgrupamento({ idsNotasFiscais: notas.map(n => n.id) }); }
+    catch (e: any) {
+      resultado.push({ idFormaEnvio: forma, transportador: notas[0].transportador, erro: e.message, notas: notas.map(n => ({ nf: n.numero, erro: 'agrupamento não criado' })) });
+      continue;
+    }
     const det = await tiny.obterAgrupamento(ag.id);
     const linhas: any[] = [];
     for (const exp of det.expedicoes ?? []) {
@@ -529,7 +536,7 @@ async function criarExpedicao(args: any, tiny: Tiny) {
         linha.erro = 'forma de frete ficou vazia na expedição';
       }
     }
-    resultado.push({ agrupamento: det.identificacao ?? ag.id, idAgrupamento: ag.id, idFormaEnvio: forma, notas: linhas });
+    resultado.push({ agrupamento: det.identificacao ?? ag.id, idAgrupamento: ag.id, idFormaEnvio: forma, transportador: notas[0].transportador, notas: linhas });
   }
   const comErro = resultado.flatMap(r => r.notas.filter((l: any) => l.erro));
   return {
