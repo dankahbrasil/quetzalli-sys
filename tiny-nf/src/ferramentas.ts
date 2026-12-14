@@ -443,7 +443,12 @@ async function repararAgrupamentos(idsAg: number[], confirmar: boolean, tiny: Ti
 }
 
 async function criarExpedicao(args: any, tiny: Tiny) {
-  const idsAg: number[] = (args.idsAgrupamentos ?? []).map(Number).filter(Boolean);
+  const listaNum = (v: any): number[] => {
+    if (v == null || v === '') return [];
+    if (typeof v === 'string') { try { v = JSON.parse(v); } catch { v = v.split(/[^0-9]+/); } }
+    return (Array.isArray(v) ? v : [v]).map(Number).filter(Boolean);
+  };
+  const idsAg = listaNum(args.idsAgrupamentos);
   if (idsAg.length) return repararAgrupamentos(idsAg, args.confirmar === true, tiny);
   const ids: number[] = (args.idsNotas ?? []).map(Number).filter(Boolean);
   if (!ids.length) return { ok: false, erro: 'Informe idsNotas.' };
