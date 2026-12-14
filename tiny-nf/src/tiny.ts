@@ -89,6 +89,10 @@ export class Tiny {
     return this.v3('PUT', `/expedicao/${idAgrupamento}/expedicao/${idExpedicao}`, corpo);
   }
 
+  obterContaReceber(id: number) { return this.v3('GET', `/contas-receber/${id}`); }
+  /** POST /contas-receber/{id}/baixar (204). Campos omitidos usam os valores da própria conta. */
+  baixarContaReceber(id: number, corpo: unknown) { return this.v3('POST', `/contas-receber/${id}/baixar`, corpo); }
+
   async obterPedidoV2(id: number): Promise<any> {
     const ret = await this.v2('pedido.obter.php', { id: String(id) });
     return ret.pedido;

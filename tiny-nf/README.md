@@ -38,6 +38,16 @@ A API v3 não altera desconto, frete, depósito nem endereço de um pedido já i
 3. Criar o segredo `TINY_API2_TOKEN` no worker (`wrangler secret put TINY_API2_TOKEN`). O token sai do Tiny em Configurações > Integrações > API (token da API 2.0). Nunca cole o token em chat nem no código.
 4. Publicar o worker e reconectar o conector no Claude.
 
+## Baixa de contas a receber
+
+`tiny_baixar_contas_receber` (`src/financeiro.ts`) dá baixa em contas a receber já recebidas
+(`POST /contas-receber/{id}/baixar`). Por conta: `id`, `data` do recebimento (dd/mm/aaaa, a do
+extrato; não aceita data futura), `valorPago` opcional (sem ele baixa o saldo inteiro) e `historico`.
+Só aceita contas em aberto, parcial ou atrasadas e nunca acima do saldo; até 50 por chamada.
+Conta destino e categoria, se omitidas, ficam as da própria conta. Sem `confirmar: true` só mostra a
+prévia; com ele baixa uma por vez, relê e confere a situação (pago ou parcial) e o saldo.
+Não estorna nem exclui: estorno é à mão no Tiny.
+
 ## Testes
 
 ```bash

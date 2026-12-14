@@ -6,12 +6,14 @@
 //   tiny_desmembrar_pedido    pedido Correios acima de 6 garrafas em partes de até 6 (uma NF por caixa);
 //                             Olist Envios não separa (uma NF, vários volumes)
 //   tiny_criar_expedicao      agrupamento de expedição com a caixa certa em cada NF (sem concluir)
+//   tiny_baixar_contas_receber baixa de contas a receber já recebidas (src/financeiro.ts)
 
 import {
   CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio, r4, FATOR_IPI,
   montarCorrecao, montarCorrecaoPreco, planoDesmembramento, r2, somaConfere, volumesOlist, type ItemValor, type Parte, type ValoresPedido,
 } from './regras.ts';
 import { Tiny } from './tiny.ts';
+import { ferramentasFinanceiro } from './financeiro.ts';
 
 export interface Mudanca { campo: string; de: unknown; para: unknown }
 
@@ -696,6 +698,7 @@ export const ferramentas: Ferramenta[] = [
     },
     handler: criarExpedicao,
   },
+  ...ferramentasFinanceiro,
 ];
 
 /** Compara campo de endereço ignorando acento, maiúscula e pontuação; bairro cortado pelo Tiny (30 caracteres) vale. */
