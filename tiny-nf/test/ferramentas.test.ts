@@ -211,3 +211,17 @@ test('expedição: Olist com 12 garrafas = 2 volumes; Correios com 8 garrafas é
   assert.equal(t.ags.get(r.agrupamentos[0].idAgrupamento).expedicoes[0].volume.quantidadeVolumes, 2);
   assert.match(r.recusadas[0].motivo, /devia ter sido separado/);
 });
+
+import { pedidoParaXml } from '../src/tiny.ts';
+test('pedido.alterar recebe XML com listas repetidas, escape e sem campos vazios', () => {
+  const xml = pedidoParaXml({
+    cliente: { nome: 'A & B <x>', ie: undefined, atualizar_cliente: 'N' },
+    itens: [{ item: { codigo: 'S1', valor_unitario: '75.23' } }, { item: { codigo: 'S2', valor_unitario: '1.00' } }],
+    marcadores: [],
+    valor_desconto: '78.37', obs: '', vendedor: null,
+  });
+  assert.equal(xml, '<?xml version="1.0" encoding="UTF-8"?><pedido><cliente><nome>A &amp; B &lt;x&gt;</nome>'
+    + '<atualizar_cliente>N</atualizar_cliente></cliente><itens><item><codigo>S1</codigo><valor_unitario>75.23</valor_unitario></item>'
+    + '<item><codigo>S2</codigo><valor_unitario>1.00</valor_unitario></item></itens><marcadores></marcadores>'
+    + '<valor_desconto>78.37</valor_desconto><obs></obs></pedido>');
+});

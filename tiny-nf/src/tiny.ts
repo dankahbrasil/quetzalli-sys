@@ -90,8 +90,36 @@ export class Tiny {
   }
 
   async alterarPedidoV2(id: number, pedido: unknown): Promise<void> {
-    await this.v2('pedido.alterar.php', { id: String(id), pedido: JSON.stringify({ pedido }) });
+    // pedido.alterar só aceita XML (o pedido.incluir aceita XML ou JSON); JSON chega vazio:
+    // "Dados do pedido não informados".
+    await this.v2('pedido.alterar.php', { id: String(id), pedido: pedidoParaXml(pedido) });
   }
+}
+
+const escXml = (v: unknown) => String(v)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+/**
+ * Serializa no XML da API v2. Listas vêm no formato JSON do Tiny ([{ item: {...} }, ...])
+ * e viram elementos repetidos (<itens><item>...</item><item>...</item></itens>).
+ * Campos undefined ou null são omitidos.
+ */
+function elementoXml(nome: string, valor: unknown): string {
+  if (valor === undefined || valor === null) return '';
+  if (Array.isArray(valor)) {
+    const filhos = valor.map(x => (x && typeof x === 'object' && !Array.isArray(x))
+      ? Object.entries(x).map(([k, v]) => elementoXml(k, v)).join('')
+      : '').join('');
+    return `<${nome}>${filhos}</${nome}>`;
+  }
+  if (typeof valor === 'object') {
+    return `<${nome}>${Object.entries(valor as object).map(([k, v]) => elementoXml(k, v)).join('')}</${nome}>`;
+  }
+  return `<${nome}>${escXml(valor)}</${nome}>`;
+}
+
+export function pedidoParaXml(pedido: unknown): string {
+  return '<?xml version="1.0" encoding="UTF-8"?>' + elementoXml('pedido', pedido);
 }
 
 function safeJson(t: string): any {
