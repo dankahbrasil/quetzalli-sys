@@ -8,9 +8,14 @@ export const URL_V2 = 'https://api.tiny.com.br/api2';
 
 export interface TinyConfig {
   /** Devolve o access token OAuth da v3 (o conector atual já faz isso). */
-  tokenV3: () => Promise<string>;
+  tokenV3?: () => Promise<string>;
+  /**
+   * Alternativa a tokenV3: usa a função de chamada da v3 que o worker já tem
+   * (renova o token em 401 e espera em 429). Deve devolver o JSON ou lançar erro.
+   */
+  chamarV3?: (metodo: string, caminho: string, corpo?: unknown) => Promise<any>;
   /** Token da API v2 (Configurações > Integrações > API no Tiny). Guardar como secret do worker. */
-  tokenV2: string;
+  tokenV2?: string;
   fetch?: typeof fetch;
 }
 
@@ -33,6 +38,8 @@ export class Tiny {
   }
 
   async v3<T = any>(metodo: 'GET' | 'POST' | 'PUT', caminho: string, corpo?: unknown): Promise<T> {
+    if (this.cfg.chamarV3) return this.cfg.chamarV3(metodo, caminho, corpo);
+    if (!this.cfg.tokenV3) throw new TinyErro('Tiny v3 sem token configurado');
     const token = await this.cfg.tokenV3();
     const r = await this.f(URL_V3 + caminho, {
       method: metodo,
@@ -48,6 +55,9 @@ export class Tiny {
   }
 
   async v2<T = any>(servico: string, params: Record<string, string>): Promise<T> {
+    if (!this.cfg.tokenV2) {
+      throw new TinyErro('Falta o token da API 2.0 do Tiny: cadastrar o segredo TINY_API2_TOKEN no worker quetzalli-tiny.');
+    }
     const form = new URLSearchParams({ token: this.cfg.tokenV2, formato: 'json', ...params });
     const r = await this.f(`${URL_V2}/${servico}`, {
       method: 'POST',
