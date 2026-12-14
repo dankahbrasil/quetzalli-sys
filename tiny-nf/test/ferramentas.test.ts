@@ -298,3 +298,14 @@ test('corrigir: ajuste fino troca de linha quando o total não se mexe', async (
   const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, confirmar: true }, t as any);
   assert.equal(r.ok, true, JSON.stringify(r));
 });
+
+test('marcar pedidos: prévia, marca e não repete', async () => {
+  const p = pedidoBase(); p.marcadores = [{ descricao: 'Corrigir - volume' }];
+  const t: any = new FakeTiny(p); t.marcados = [];
+  t.criarMarcadores = async (id: number, d: string[]) => { t.marcados.push([id, ...d]); };
+  const f = ferramenta('tiny_marcar_pedidos');
+  const prev: any = await f.handler({ pedidos: [{ idPedido: 1, marcador: 'Corrigir - endereço' }] }, t);
+  assert.equal(prev.previa, true); assert.equal(t.marcados.length, 0);
+  const r: any = await f.handler({ pedidos: [{ idPedido: 1, marcador: 'Corrigir - endereço' }, { idPedido: 1, marcador: 'Corrigir - volume' }], confirmar: true }, t);
+  assert.equal(r.ok, true); assert.deepEqual(t.marcados, [[1, 'Corrigir - endereço']]);
+});

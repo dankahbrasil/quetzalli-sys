@@ -484,7 +484,45 @@ async function criarExpedicao(args: any, tiny: Tiny) {
 
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// 4. Marcar pedidos (marcador do Tiny) para correção manual
+
+async function marcarPedidos(args: any, tiny: Tiny) {
+  const lista: { idPedido: number; marcador: string }[] = (args.pedidos ?? []).map((x: any) => ({
+    idPedido: Number(x.idPedido), marcador: String(x.marcador ?? args.marcador ?? 'Corrigir').slice(0, 50),
+  }));
+  if (!lista.length || lista.some(x => !x.idPedido)) return { ok: false, erro: 'Informe pedidos: [{ idPedido, marcador? }].' };
+  const linhas: any[] = [];
+  for (const x of lista) {
+    const p = await tiny.obterPedido(x.idPedido);
+    const ja = (p.marcadores ?? []).some((m: any) => String(m.descricao).toLowerCase() === x.marcador.toLowerCase());
+    linhas.push({ idPedido: x.idPedido, pedido: p.numeroPedido, shopify: p.ecommerce?.numeroPedidoEcommerce, marcador: x.marcador, jaTinha: ja });
+  }
+  if (args.confirmar !== true) return { ok: true, executado: false, previa: true, pedidos: linhas };
+  for (const l of linhas) {
+    if (l.jaTinha) continue;
+    try { await tiny.criarMarcadores(l.idPedido, [l.marcador]); l.marcado = true; }
+    catch (e: any) { l.erro = e.message; }
+  }
+  return { ok: linhas.every(l => !l.erro), executado: true, pedidos: linhas };
+}
+
 export const ferramentas: Ferramenta[] = [
+  {
+    name: 'tiny_marcar_pedidos',
+    description: 'ESCRITA. Põe um marcador (tag) do Tiny em um ou mais pedidos, ex. "Corrigir - endereço", para a correção manual. Não altera mais nada no pedido; não repete marcador que o pedido já tem. Sem confirmar: true, só mostra a prévia.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pedidos: { type: 'array', items: { type: 'object', properties: { idPedido: { type: 'integer' }, marcador: { type: 'string' } }, required: ['idPedido'] } },
+        marcador: { type: 'string', description: 'Marcador padrão quando o pedido não traz o seu (padrão "Corrigir")' },
+        confirmar: { type: 'boolean' },
+      },
+      required: ['pedidos'],
+    },
+    handler: marcarPedidos,
+  },
   {
     name: 'tiny_corrigir_pedido_b2c',
     description:
