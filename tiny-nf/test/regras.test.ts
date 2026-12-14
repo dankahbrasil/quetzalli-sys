@@ -99,7 +99,12 @@ test('modo de envio e volumes Olist', () => {
   assert.equal(modoEnvio(716251699), 'outro');
   assert.deepEqual(volumesOlist(12), { caixa: 6, quantidade: 2 });
   assert.deepEqual(volumesOlist(18), { caixa: 6, quantidade: 3 });
-  assert.ok('erro' in volumesOlist(8));
+  assert.deepEqual(volumesOlist(7), { caixa: 4, quantidade: 2 });
+  assert.deepEqual(volumesOlist(8), { caixa: 4, quantidade: 2 });
+  assert.deepEqual(volumesOlist(9), { caixa: 6, quantidade: 2 });
+  assert.deepEqual(volumesOlist(10), { caixa: 6, quantidade: 2 });
+  assert.deepEqual(volumesOlist(13), { caixa: 6, quantidade: 3 });
+  assert.deepEqual(volumesOlist(4), { caixa: 4, quantidade: 1 });
 });
 
 import { montarCorrecaoPreco, totalComIpi as _tot, somaProdutos as _soma } from '../src/regras.ts';

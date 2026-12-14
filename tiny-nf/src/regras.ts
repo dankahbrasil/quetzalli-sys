@@ -54,10 +54,16 @@ export function caixasDoEnvio(garrafas: number): TamanhoCaixa[] {
 }
 
 /** Envio Olist com mais de 6 garrafas só vai automático se todas as caixas forem do mesmo tamanho. */
+/**
+ * Olist Envios acima de 6 garrafas: NF única com caixas todas do mesmo tamanho (uma etiqueta por volume).
+ * Usa o menor número de caixas (6 por caixa) e, nesse número, a menor caixa que comporte tudo:
+ * 7 ou 8 = 2 de 4; 9 a 12 = 2 de 6; 13 a 18 = 3 de 6.
+ */
 export function volumesOlist(garrafas: number): { caixa: TamanhoCaixa; quantidade: number } | { erro: string } {
-  const caixas = caixasDoEnvio(garrafas);
-  if (caixas.every(c => c === caixas[0])) return { caixa: caixas[0], quantidade: caixas.length };
-  return { erro: `caixas de tamanhos diferentes (${caixas.join(' + ')}): definir os volumes à mão na expedição` };
+  if (!Number.isInteger(garrafas) || garrafas < 1) return { erro: `quantidade de garrafas inválida: ${garrafas}` };
+  const quantidade = Math.ceil(garrafas / 6);
+  const caixa = ([1, 2, 4, 6] as TamanhoCaixa[]).find(c => c * quantidade >= garrafas)!;
+  return { caixa, quantidade };
 }
 
 /** Arredonda para centavos sem o erro de ponto flutuante (1.005 -> 1.01). */

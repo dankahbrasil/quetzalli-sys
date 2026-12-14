@@ -191,7 +191,7 @@ const comGarrafas = (teq: number, cac: number, over: any = {}) => pedidoBase({ i
   { produto: { id: 747142402, sku: CAC, descricao: 'Cachaça' }, quantidade: cac, valorUnitario: 54.31 },
 ].filter(i => i.quantidade > 0), valorDesconto: 0, ...over });
 
-test('desmembrar: Olist não separa; 12 garrafas = 2 volumes de 6, 7 garrafas = manual', async () => {
+test('desmembrar: Olist não separa; 12 garrafas = 2 volumes de 6, 7 garrafas = 2 volumes de 4', async () => {
   const p12 = comGarrafas(12, 0); const t12 = new FakeTiny(p12);
   const r12: any = await ferramenta('tiny_desmembrar_pedido').handler({ idPedido: 1, valorShopify: p12.valorTotalPedido, confirmar: true }, t12 as any);
   assert.equal(r12.nadaAFazer, true, JSON.stringify(r12));
@@ -199,8 +199,8 @@ test('desmembrar: Olist não separa; 12 garrafas = 2 volumes de 6, 7 garrafas = 
   assert.equal(t12.chamadasV2.length, 0);
   const p7 = comGarrafas(5, 2);
   const r7: any = await ferramenta('tiny_desmembrar_pedido').handler({ idPedido: 1, valorShopify: p7.valorTotalPedido }, new FakeTiny(p7) as any);
-  assert.equal(r7.ok, false);
-  assert.match(r7.erro, /6 \+ 1/);
+  assert.equal(r7.nadaAFazer, true, JSON.stringify(r7));
+  assert.match(r7.observacao, /2 volumes \(caixa de 4\)/);
 });
 
 test('desmembrar: forma de envio que não é Correios nem Olist é manual', async () => {
