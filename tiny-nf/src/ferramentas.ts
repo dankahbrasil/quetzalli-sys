@@ -398,11 +398,57 @@ async function desmembrarPedido(args: any, tiny: Tiny) {
 // ---------------------------------------------------------------------------
 // 3. Criar expedição com a caixa certa
 
+function logisticaCom(atual: any, idFormaFrete: number) {
+  const l = atual ?? {};
+  return {
+    ...(idFormaFrete ? { formaFrete: { id: idFormaFrete } } : l.formaFrete?.id ? { formaFrete: { id: l.formaFrete.id } } : {}),
+    codigoRastreio: l.codigoRastreio ?? '', urlRastreio: l.urlRastreio ?? '',
+    possuiValorDeclarado: l.possuiValorDeclarado, valorDeclarado: l.valorDeclarado, possuiAvisoRecebimento: l.possuiAvisoRecebimento,
+  };
+}
+
+/** Repara agrupamentos já criados: devolve a forma de frete da NF às expedições que ficaram sem, mantendo o volume. */
+async function repararAgrupamentos(idsAg: number[], confirmar: boolean, tiny: Tiny) {
+  const linhas: any[] = [];
+  for (const idAg of idsAg) {
+    const ag = await tiny.obterAgrupamento(idAg);
+    for (const exp of ag.expedicoes ?? []) {
+      const idNota = Number(exp.notaFiscal?.id ?? exp.idObjeto);
+      const base = { agrupamento: ag.identificacao, nf: exp.notaFiscal?.numero, idNota };
+      if (exp.logistica?.formaFrete?.id) { linhas.push({ ...base, ok: 'já tem forma de frete' }); continue; }
+      const nf = await tiny.obterNota(idNota);
+      const ff = Number(nf.idFormaFrete) || 0;
+      if (!ff) { linhas.push({ ...base, erro: 'NF sem forma de frete' }); continue; }
+      if (!confirmar) { linhas.push({ ...base, formaFrete: ff, previa: true }); continue; }
+      const v = exp.volume ?? {};
+      try {
+        await tiny.alterarExpedicao(idAg, exp.id, {
+          volume: { embalagem: v.embalagem?.id ? { id: v.embalagem.id, tipo: v.embalagem.tipo ?? 2 } : undefined, largura: v.largura, altura: v.altura,
+            comprimento: v.comprimento, diametro: v.diametro, pesoBruto: v.pesoBruto, quantidadeVolumes: v.quantidadeVolumes },
+          logistica: logisticaCom(exp.logistica, ff),
+        });
+        linhas.push({ ...base, formaFrete: ff, corrigido: true });
+      } catch (e: any) { linhas.push({ ...base, erro: e.message }); }
+    }
+    if (confirmar) {
+      const conf = await tiny.obterAgrupamento(idAg);
+      for (const exp of conf.expedicoes ?? []) {
+        const l = linhas.find(x => x.idNota === Number(exp.notaFiscal?.id ?? exp.idObjeto) && x.corrigido);
+        if (l && !exp.logistica?.formaFrete?.id) { l.corrigido = false; l.erro = 'forma de frete continua vazia'; }
+        if (l && !exp.volume?.embalagem?.id) { l.erro = (l.erro ? l.erro + '; ' : '') + 'embalagem sumiu'; }
+      }
+    }
+  }
+  return { ok: linhas.every(l => !l.erro), executado: confirmar, previa: !confirmar, reparo: linhas };
+}
+
 async function criarExpedicao(args: any, tiny: Tiny) {
+  const idsAg: number[] = (args.idsAgrupamentos ?? []).map(Number).filter(Boolean);
+  if (idsAg.length) return repararAgrupamentos(idsAg, args.confirmar === true, tiny);
   const ids: number[] = (args.idsNotas ?? []).map(Number).filter(Boolean);
   if (!ids.length) return { ok: false, erro: 'Informe idsNotas.' };
 
-  const prontas: { id: number; numero: string; cliente: string; garrafas: number; caixa: 1 | 2 | 4 | 6; volumes: number; formaEnvio: number }[] = [];
+  const prontas: { id: number; numero: string; cliente: string; garrafas: number; caixa: 1 | 2 | 4 | 6; volumes: number; formaEnvio: number; formaFrete: number }[] = [];
   const recusadas: { id: number; motivo: string }[] = [];
   for (const id of ids) {
     const nf = await tiny.obterNota(id);
@@ -417,7 +463,7 @@ async function criarExpedicao(args: any, tiny: Tiny) {
     if (desconhecidos.length) { recusadas.push({ id, motivo: `itens que não são garrafa: ${desconhecidos.join(', ')}` }); continue; }
     if (garrafas < 1) { recusadas.push({ id, motivo: 'NF sem garrafas' }); continue; }
     const modo = modoEnvio(nf.idFormaEnvio);
-    const base = { id, numero: nf.numero, cliente: nf.cliente?.nome, garrafas, formaEnvio: Number(nf.idFormaEnvio) };
+    const base = { id, numero: nf.numero, cliente: nf.cliente?.nome, garrafas, formaEnvio: Number(nf.idFormaEnvio), formaFrete: Number(nf.idFormaFrete) || 0 };
     if (garrafas <= 6) {
       // Uma caixa: vale para Correios, Olist e outras formas.
       if (Number(nf.qtdVolumes) !== 1) { recusadas.push({ id, motivo: `NF com ${nf.qtdVolumes} volumes para ${garrafas} garrafas` }); continue; }
@@ -455,9 +501,11 @@ async function criarExpedicao(args: any, tiny: Tiny) {
       if (!n) continue;
       const e = EMBALAGENS[n.caixa];
       try {
+        // O PUT substitui a expedição inteira: sem "logistica" o Tiny apaga a forma de frete.
         await tiny.alterarExpedicao(ag.id, exp.id, {
           volume: { embalagem: { id: e.id, tipo: 2 }, largura: e.largura, altura: e.altura, comprimento: e.comprimento,
             pesoBruto: e.pesoBruto, quantidadeVolumes: n.volumes },
+          logistica: logisticaCom(exp.logistica, n.formaFrete),
         });
         linhas.push({ nf: n.numero, embalagem: e.nome, volumes: n.volumes });
       } catch (err: any) {
@@ -471,6 +519,9 @@ async function criarExpedicao(args: any, tiny: Tiny) {
       const linha = n && linhas.find(l => l.nf === n.numero);
       if (n && linha && !linha.erro && Number(exp.volume?.embalagem?.id) !== EMBALAGENS[n.caixa].id) {
         linha.erro = `embalagem gravada "${exp.volume?.embalagem?.descricao}" diferente da esperada`;
+      }
+      if (n && linha && !linha.erro && n.formaFrete && !exp.logistica?.formaFrete) {
+        linha.erro = 'forma de frete ficou vazia na expedição';
       }
     }
     resultado.push({ agrupamento: det.identificacao ?? ag.id, idAgrupamento: ag.id, idFormaEnvio: forma, notas: linhas });
@@ -560,8 +611,9 @@ export const ferramentas: Ferramenta[] = [
       'ESCRITA. Cria agrupamentos de expedição (um por forma de envio) com NFs B2C autorizadas e define em cada uma a Caixa de Transporte QTZ 750 de 1, 2, 4 ou 6 garrafas. NF até 6 garrafas: 1 volume. Olist Envios acima de 6: NF única com um volume por caixa (só se as caixas forem do mesmo tamanho). Correios acima de 6: recusa (devia ter sido separado). Não conclui a expedição nem gera etiqueta. Sem confirmar: true, só mostra a prévia.',
     inputSchema: {
       type: 'object',
-      properties: { idsNotas: { type: 'array', items: { type: 'integer' } }, confirmar: { type: 'boolean' } },
-      required: ['idsNotas'],
+      properties: { idsAgrupamentos: { type: 'array', items: { type: 'integer' }, description: 'Reparo: ids de agrupamentos já criados cujas expedições ficaram sem forma de frete' },
+        idsNotas: { type: 'array', items: { type: 'integer' } }, confirmar: { type: 'boolean' } },
+      required: [],
     },
     handler: criarExpedicao,
   },
