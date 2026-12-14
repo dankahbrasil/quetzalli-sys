@@ -452,6 +452,58 @@ async function repararAgrupamentos(idsAg: number[], confirmar: boolean, tiny: Ti
   return { ok: linhas.every(l => !l.erro), executado: confirmar, previa: !confirmar, reparo: linhas };
 }
 
+
+/**
+ * Junta agrupamentos: adiciona as NFs dos agrupamentos de origem ao agrupamento destino
+ * (POST /expedicao/{destino}/origens), copia caixa, volumes e forma de frete para a expedição nova
+ * e informa se a NF saiu da origem (movida) ou ficou nos dois (duplicada).
+ */
+async function juntarAgrupamentos(destino: number, origens: number[], confirmar: boolean, tiny: Tiny) {
+  const dest0 = await tiny.obterAgrupamento(destino);
+  const transpDest = dest0.expedicoes?.[0]?.logistica?.transportador?.id;
+  const linhas: any[] = [];
+  for (const idOrig of origens) {
+    if (idOrig === destino) continue;
+    const orig = await tiny.obterAgrupamento(idOrig);
+    const exps = (orig.expedicoes ?? []).filter((e: any) => (e.tipoObjeto ?? 'notafiscal') === 'notafiscal');
+    const transpOrig = exps[0]?.logistica?.transportador?.id;
+    if (transpDest && transpOrig && transpDest !== transpOrig) {
+      linhas.push({ origem: orig.identificacao, erro: `transportadora diferente (${exps[0]?.logistica?.transportador?.nome})` });
+      continue;
+    }
+    const ids = exps.map((e: any) => Number(e.notaFiscal?.id ?? e.idObjeto));
+    if (!confirmar) { linhas.push({ origem: orig.identificacao, nfs: exps.map((e: any) => e.notaFiscal?.numero), previa: true }); continue; }
+    try { await tiny.adicionarAoAgrupamento(destino, ids); }
+    catch (e: any) { linhas.push({ origem: orig.identificacao, erro: e.message }); continue; }
+    const dest = await tiny.obterAgrupamento(destino);
+    for (const e of exps) {
+      const idNota = Number(e.notaFiscal?.id ?? e.idObjeto);
+      const novo = (dest.expedicoes ?? []).find((x: any) => Number(x.notaFiscal?.id ?? x.idObjeto) === idNota);
+      const l: any = { origem: orig.identificacao, nf: e.notaFiscal?.numero };
+      if (!novo) { l.erro = 'NF não apareceu no destino'; linhas.push(l); continue; }
+      if (!novo.volume?.embalagem?.id || !novo.logistica?.formaFrete?.id) {
+        const v = e.volume ?? {};
+        try {
+          await tiny.alterarExpedicao(destino, novo.id, {
+            volume: { embalagem: v.embalagem?.id ? { id: v.embalagem.id, tipo: v.embalagem.tipo ?? 2 } : undefined, largura: v.largura, altura: v.altura,
+              comprimento: v.comprimento, diametro: v.diametro, pesoBruto: v.pesoBruto, quantidadeVolumes: v.quantidadeVolumes },
+            logistica: logisticaCom(e.logistica, Number(e.logistica?.formaFrete?.id) || 0),
+          });
+        } catch (err: any) { l.erro = `caixa/frete não copiados: ${err.message}`; }
+      }
+      linhas.push(l);
+    }
+    let restante: any = null;
+    try { restante = await tiny.obterAgrupamento(idOrig); } catch { restante = { expedicoes: [] }; }
+    const ficaram = new Set((restante.expedicoes ?? []).map((x: any) => Number(x.notaFiscal?.id ?? x.idObjeto)));
+    for (const l of linhas.filter(x => x.origem === orig.identificacao && x.nf)) {
+      const e = exps.find((x: any) => x.notaFiscal?.numero === l.nf);
+      l.situacao = ficaram.has(Number(e?.notaFiscal?.id ?? e?.idObjeto)) ? 'DUPLICADA (continua na origem)' : 'movida';
+    }
+  }
+  return { ok: linhas.every(l => !l.erro), executado: confirmar, previa: !confirmar, destino: dest0.identificacao, juntar: linhas };
+}
+
 async function criarExpedicao(args: any, tiny: Tiny) {
   const listaNum = (v: any): number[] => {
     if (v == null || v === '') return [];
@@ -459,6 +511,8 @@ async function criarExpedicao(args: any, tiny: Tiny) {
     return (Array.isArray(v) ? v : [v]).map(Number).filter(Boolean);
   };
   const idsAg = listaNum(args.idsAgrupamentos);
+  const destino = Number(args.juntarEm) || 0;
+  if (destino && idsAg.length) return juntarAgrupamentos(destino, idsAg, args.confirmar === true, tiny);
   if (idsAg.length) {
     const ffTroca = Number(args.formaFrete) || 0;
     return repararAgrupamentos(idsAg, args.confirmar === true, tiny, ffTroca ? { formaFrete: ffTroca, notas: listaNum(args.idsNotas) } : undefined);

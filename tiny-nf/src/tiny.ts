@@ -83,6 +83,7 @@ export class Tiny {
   atualizarContato(id: number, corpo: unknown) { return this.v3('PUT', `/contatos/${id}`, corpo); }
   atualizarItensPedido(id: number, itens: unknown[]) { return this.v3('PUT', `/pedidos/${id}/itens`, { itens }); }
   criarAgrupamento(corpo: unknown) { return this.v3<{ id: number; idsExpedicao: number[] }>('POST', '/expedicao', corpo); }
+  adicionarAoAgrupamento(id: number, idsNotasFiscais: number[]) { return this.v3('POST', `/expedicao/${id}/origens`, { idsNotasFiscais }); }
   obterAgrupamento(id: number) { return this.v3('GET', `/expedicao/${id}`); }
   alterarExpedicao(idAgrupamento: number, idExpedicao: number, corpo: unknown) {
     return this.v3('PUT', `/expedicao/${idAgrupamento}/expedicao/${idExpedicao}`, corpo);
