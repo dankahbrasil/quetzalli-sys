@@ -260,11 +260,17 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
   let depois = await tiny.obterPedido(id);
   // O Tiny arredonda o IPI por item; se o total gravado escapou da tolerância, ajusta o preço
   // de uma linha pela diferença real e grava de novo (até 4 vezes).
-  for (let t = 0; t < 4 && diagnosticarTotal(Number(depois.valorTotalPedido), S) !== 'correto'; t++) {
+  // Se uma tentativa não mexer no total (o rateio do desconto absorve), troca de linha e aumenta o passo.
+  let j = Math.max(0, novos.itens.findIndex(i => i.quantidade === Math.max(...novos.itens.map(x => x.quantidade))));
+  let fator = 1;
+  let ultimoT = Number(depois.valorTotalPedido);
+  for (let t = 0; t < 6 && diagnosticarTotal(Number(depois.valorTotalPedido), S) !== 'correto'; t++) {
     const T = Number(depois.valorTotalPedido);
-    const j = Math.max(0, novos.itens.findIndex(i => i.quantidade === Math.min(...novos.itens.map(x => x.quantidade))));
+    if (t > 0 && T === ultimoT) { j = (j + 1) % novos.itens.length; fator++; }
+    ultimoT = T;
     const it = novos.itens[j];
-    const passo = r4(((S - 0.004) - T) / FATOR_IPI / it.quantidade) || (T > S ? -0.0001 : 0.0001);
+    const base = ((S - 0.004) - T) / FATOR_IPI / it.quantidade;
+    const passo = r4(Math.sign(base || (T > S ? -1 : 1)) * Math.max(Math.abs(base), 0.01 / it.quantidade) * fator);
     const itens = novos.itens.map((x, n) => n === j ? { ...x, valorUnitario: r4(x.valorUnitario + passo) } : x);
     mudancas.push({ campo: `ajuste fino ${it.sku}`, de: it.valorUnitario, para: itens[j].valorUnitario });
     novos = { ...novos, itens };

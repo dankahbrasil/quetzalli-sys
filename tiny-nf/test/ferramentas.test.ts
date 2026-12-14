@@ -291,3 +291,10 @@ test('corrigir: pedido já corrigido a 0,02 do Shopify (caso #11083) aceita ajus
   const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: S, confirmar: true }, new FakeTiny(p) as any);
   assert.equal(r.ok, true, JSON.stringify(r));
 });
+
+test('corrigir: ajuste fino troca de linha quando o total não se mexe', async () => {
+  const t = new FakeTiny(pedidoBase());
+  t.desvio = [-0.02, -0.02 - 0.012, 0];  // 1ª gravação -0,02; 2ª "não mexe"; 3ª normal
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, confirmar: true }, t as any);
+  assert.equal(r.ok, true, JSON.stringify(r));
+});
