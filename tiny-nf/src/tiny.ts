@@ -78,6 +78,8 @@ export class Tiny {
   obterNota(id: number) { return this.v3('GET', `/notas/${id}`); }
   criarPedido(corpo: unknown) { return this.v3<{ id: number; numeroPedido: string }>('POST', '/pedidos', corpo); }
   atualizarPedido(id: number, corpo: unknown) { return this.v3('PUT', `/pedidos/${id}`, corpo); }
+  /** Substitui a grade de itens; o Tiny recalcula totais, impostos e parcelas. */
+  atualizarItensPedido(id: number, itens: unknown[]) { return this.v3('PUT', `/pedidos/${id}/itens`, { itens }); }
   criarAgrupamento(corpo: unknown) { return this.v3<{ id: number; idsExpedicao: number[] }>('POST', '/expedicao', corpo); }
   obterAgrupamento(id: number) { return this.v3('GET', `/expedicao/${id}`); }
   alterarExpedicao(idAgrupamento: number, idExpedicao: number, corpo: unknown) {

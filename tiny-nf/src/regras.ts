@@ -296,3 +296,44 @@ export function somaConfere(totais: number[], valorShopify: number): boolean {
   const dif = r2(valorShopify - soma);
   return dif >= 0 && dif <= 0.01;
 }
+
+// ---------------------------------------------------------------------------
+// Correção só pelo preço (API v3)
+
+export interface CorrecaoPreco {
+  itens: ItemValor[];
+  totalEstimado: number;
+}
+
+/**
+ * A API v3 só altera os itens do pedido (PUT /pedidos/{id}/itens); desconto, frete e outras
+ * despesas ficam como vieram do Shopify. Então o preço absorve tudo: escala os preços para que
+ * (produtos + frete + outras - desconto) x 1,195 dê o Shopify ou até R$ 0,01 abaixo. O que importa
+ * é o valor da NF; o preço unitário deixa de ser Shopify / 1,195 quando há desconto ou frete.
+ * Acerta os centavos em uma linha só; se não fechar, devolve erro (corrigir à mão).
+ */
+export function montarCorrecaoPreco(atual: ValoresPedido, valorShopify: number): CorrecaoPreco | { erro: string } {
+  const { frete, outras, desconto } = atual;
+  const somaAtual = somaProdutos(atual.itens);
+  if (!(somaAtual > 0)) return { erro: 'pedido sem valor de produtos' };
+  const total = (itens: ItemValor[]) => totalComIpi({ produtos: somaProdutos(itens), frete, outras, desconto });
+  const ok = (t: number) => t <= valorShopify && r2(valorShopify - t) <= 0.01;
+  const alvo = valorShopify / FATOR_IPI + desconto - frete - outras;
+  if (!(alvo > 0)) return { erro: `desconto ${desconto} maior que o valor sem IPI; corrigir à mão` };
+  const k = alvo / somaAtual;
+  const base = atual.itens.map(i => ({ ...i, valorUnitario: r2(i.valorUnitario * k) }));
+  let melhor: { itens: ItemValor[]; d: number } | null = ok(total(base)) ? { itens: base, d: 0 } : null;
+  if (!melhor) {
+    for (let d = 1; d <= 50 && !melhor; d++) {
+      for (const sinal of [1, -1]) {
+        for (let j = 0; j < base.length && !melhor; j++) {
+          const it = base.map((x, n) => n === j ? { ...x, valorUnitario: r2(x.valorUnitario + sinal * d / 100) } : x);
+          if (it[j].valorUnitario > 0 && ok(total(it))) melhor = { itens: it, d };
+        }
+        if (melhor) break;
+      }
+    }
+  }
+  if (!melhor) return { erro: 'preço não fecha com o Shopify em centavos (quantidades altas); corrigir à mão' };
+  return { itens: melhor.itens, totalEstimado: total(melhor.itens) };
+}

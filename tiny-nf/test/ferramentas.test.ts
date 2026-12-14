@@ -62,6 +62,16 @@ class FakeTiny {
     }
     p.valorTotalPedido = totalTiny(p);
   }
+  chamadasItens: any[] = [];
+  async atualizarItensPedido(id: number, itens: any[]) {
+    this.chamadasItens.push(itens);
+    const p = this.pedidos.get(id);
+    p.itens = itens.map((x: any) => {
+      const velho = p.itens.find((i: any) => i.produto.id === x.produto.id);
+      return { ...velho, quantidade: x.quantidade, valorUnitario: x.valorUnitario };
+    });
+    p.valorTotalPedido = totalTiny(p);
+  }
   async atualizarPedido(id: number, corpo: any) {
     this.pedidos.get(id).pagamento.parcelas = corpo.pagamento.parcelas;
   }
@@ -88,27 +98,44 @@ class FakeTiny {
   }
 }
 
-test('corrigir: prévia não altera nada', async () => {
+test('corrigir: prévia não altera nada e mantém desconto', async () => {
   const t = new FakeTiny(pedidoBase());
   const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32 }, t as any);
   assert.equal(r.executado, false);
   assert.equal(r.previa, true);
-  assert.equal(t.chamadasV2.length, 0);
-  assert.ok(r.mudancas.some((m: any) => m.campo === 'desconto' && (m.para === 12.95 || m.para === 12.96)));
+  assert.equal(t.chamadasItens.length + t.chamadasV2.length, 0);
+  assert.equal(r.mantidos.desconto, 15.48);
+  assert.ok(r.totalEstimado <= 139.32 && r.totalEstimado >= 139.31, JSON.stringify(r));
 });
 
-test('corrigir: confirma, fecha com o Shopify e acerta parcela', async () => {
+test('corrigir: confirma pela v3 (itens), fecha com o Shopify e acerta parcela', async () => {
   const t = new FakeTiny(pedidoBase());
-  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler(
-    { idPedido: 1, valorShopify: 139.32, endereco: { complemento: 'apto 3' }, confirmar: true }, t as any);
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, confirmar: true }, t as any);
   assert.equal(r.ok, true, JSON.stringify(r));
   const p = t.pedidos.get(1);
   assert.ok(p.valorTotalPedido <= 139.32 && p.valorTotalPedido >= 139.31);
+  assert.equal(p.valorDesconto, 15.48);
   assert.equal(p.pagamento.parcelas[0].valor, p.valorTotalPedido);
-  assert.equal(p.cliente.endereco.complemento, 'apto 3');
-  assert.equal(t.chamadasV2[0].cliente.atualizar_cliente, 'N');
-  assert.equal(t.chamadasV2[0].numero_pedido_ecommerce, '11147');
-  assert.equal(t.chamadasV2[0].forma_envio, 'X');
+  assert.equal(t.chamadasV2.length, 0);
+});
+
+test('corrigir: caso real #11148 (4 x 89,90, desconto 93,65) vira 79,05 e total 265,95', async () => {
+  const t = new FakeTiny(pedidoBase({ itens: [{ produto: { id: 539004560, sku: TEQ, descricao: 'Tequila' }, quantidade: 4, valorUnitario: 89.9 }], valorDesconto: 93.65 }));
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 265.95, confirmar: true }, t as any);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(r.mudancas[0], { campo: `preço ${TEQ}`, de: 89.9, para: 79.05 });
+  assert.equal(r.totalFinal, 265.95);
+});
+
+test('corrigir: endereço, depósito e Sedex errados viram bloqueio (API não altera)', async () => {
+  const t = new FakeTiny(pedidoBase());
+  const r1: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, endereco: { complemento: 'apto 3' }, confirmar: true }, t as any);
+  assert.equal(r1.ok, false); assert.match(r1.bloqueios[0], /complemento/);
+  const r2_: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, trocarParaSedex: true }, t as any);
+  assert.equal(r2_.ok, false);
+  const r3: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, endereco: { numero: '25', bairro: 'centro' } }, t as any);
+  assert.equal(r3.ok, true, 'mesmo endereço (sem diferença de maiúsculas) não bloqueia');
+  assert.equal(t.chamadasItens.length, 0);
 });
 
 test('corrigir: pedido já certo não faz nada', async () => {
@@ -132,17 +159,6 @@ const comGarrafas = (teq: number, cac: number, over: any = {}) => pedidoBase({ i
   { produto: { id: 539004560, sku: TEQ, descricao: 'Tequila' }, quantidade: teq, valorUnitario: 75.23 },
   { produto: { id: 747142402, sku: CAC, descricao: 'Cachaça' }, quantidade: cac, valorUnitario: 54.31 },
 ].filter(i => i.quantidade > 0), valorDesconto: 0, ...over });
-
-test('corrigir: troca Sedex 12 para Correios / SEDEX', async () => {
-  const t = new FakeTiny(pedidoBase({ transportador: { id: 743736642, fretePorConta: 'R', formaEnvio: { id: 751664044, nome: 'Olist Envios' }, formaFrete: null } }));
-  const prev: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, trocarParaSedex: true }, t as any);
-  assert.ok(prev.mudancas.some((m: any) => m.campo === 'envio' && m.para === 'Correios / SEDEX'));
-  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, trocarParaSedex: true, confirmar: true }, t as any);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(t.chamadasV2[0].forma_envio, 'C');
-  assert.equal(t.chamadasV2[0].forma_frete, 'SEDEX');
-  assert.equal(t.pedidos.get(1).transportador.formaFrete.id, 756670844);
-});
 
 test('desmembrar: Olist não separa; 12 garrafas = 2 volumes de 6, 7 garrafas = manual', async () => {
   const p12 = comGarrafas(12, 0); const t12 = new FakeTiny(p12);

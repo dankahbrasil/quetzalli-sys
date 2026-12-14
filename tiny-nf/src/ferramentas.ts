@@ -9,7 +9,7 @@
 
 import {
   CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio,
-  montarCorrecao, planoDesmembramento, r2, somaConfere, volumesOlist, type ItemValor, type Parte, type ValoresPedido,
+  montarCorrecao, montarCorrecaoPreco, planoDesmembramento, r2, somaConfere, volumesOlist, type ItemValor, type Parte, type ValoresPedido,
 } from './regras.ts';
 import { Tiny } from './tiny.ts';
 
@@ -189,76 +189,55 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
 
   const p = await tiny.obterPedido(id);
   const bloqueios = bloqueiosB2C(p);
+  if (args.trocarParaSedex === true) bloqueios.push('trocarParaSedex não é possível pela API (v3 não altera envio); trocar à mão');
+  if (p.deposito?.nome !== DEPOSITO_PADRAO) bloqueios.push(`depósito "${p.deposito?.nome}" (esperado ${DEPOSITO_PADRAO}); a API não altera depósito, corrigir à mão`);
+  if (args.endereco) {
+    const e = enderecoDoPedido(p);
+    for (const k of ['numero', 'complemento', 'bairro'] as const) {
+      const novo = args.endereco[k];
+      if (novo !== undefined && String(novo).trim().toLowerCase() !== String(e[k] ?? '').trim().toLowerCase()) {
+        bloqueios.push(`endereço ${k} "${e[k] ?? ''}" deveria ser "${novo}"; a API não altera endereço, corrigir à mão`);
+      }
+    }
+  }
   if (bloqueios.length) return { ok: false, executado: false, bloqueios };
 
   const atual = valoresDoPedido(p);
+  const resumo = {
+    pedido: p.numeroPedido, shopify: p.ecommerce?.numeroPedidoEcommerce, cliente: p.cliente?.nome,
+    totalAtual: Number(p.valorTotalPedido), totalShopify: S,
+  };
   const diag = diagnosticarTotal(Number(p.valorTotalPedido), S);
+  if (diag === 'correto') return { ok: true, executado: false, nadaAFazer: true, ...resumo, totalEstimado: Number(p.valorTotalPedido) };
   if (diag === 'nao_reconhecido') {
     return { ok: false, executado: false, erro: `Total do Tiny ${p.valorTotalPedido} não é o Shopify ${S} nem o Shopify com IPI por cima. Conferir itens e valores à mão.` };
   }
-
-  const mudancas: Mudanca[] = [];
-  let novos: ValoresPedido = atual;
-  let totalEstimado = Number(p.valorTotalPedido);
-  if (diag === 'ipi_por_cima') {
-    const c = montarCorrecao(atual, S);
-    novos = c;
-    totalEstimado = c.totalEstimado;
-    atual.itens.forEach((it, k) => mudancas.push({ campo: `preço ${it.sku}`, de: it.valorUnitario, para: c.itens[k].valorUnitario }));
-    if (atual.frete !== c.frete) mudancas.push({ campo: 'frete', de: atual.frete, para: c.frete });
-    if (atual.desconto !== c.desconto) mudancas.push({ campo: 'desconto', de: atual.desconto, para: c.desconto });
-    if (atual.outras !== c.outras) mudancas.push({ campo: 'outras despesas', de: atual.outras, para: c.outras });
-  }
-  if (p.deposito?.nome !== DEPOSITO_PADRAO) mudancas.push({ campo: 'depósito', de: p.deposito?.nome, para: DEPOSITO_PADRAO });
-  const t = p.transportador ?? {};
-  const sedex = args.trocarParaSedex === true
-    && !(Number(t.formaEnvio?.id) === CORREIOS_SEDEX.formaEnvio.id && Number(t.formaFrete?.id) === CORREIOS_SEDEX.formaFrete.id);
-  if (sedex) {
-    mudancas.push({ campo: 'envio', de: [t.formaEnvio?.nome, t.formaFrete?.nome].filter(Boolean).join(' / ') || '(vazio)', para: 'Correios / SEDEX' });
-  }
-  let endereco: any;
-  if (args.endereco) {
-    const e = enderecoDoPedido(p);
-    endereco = {};
-    for (const k of ['numero', 'complemento', 'bairro'] as const) {
-      const novo = args.endereco[k];
-      if (novo !== undefined && String(novo) !== String(e[k] ?? '')) {
-        endereco[k] = String(novo);
-        mudancas.push({ campo: `endereço ${k}`, de: e[k], para: novo });
-      }
-    }
-    if (!Object.keys(endereco).length) endereco = undefined;
+  const c = montarCorrecaoPreco(atual, S);
+  if ('erro' in c) return { ok: false, executado: false, ...resumo, erro: c.erro };
+  const novos: ValoresPedido = { ...atual, itens: c.itens };
+  const mudancas: Mudanca[] = atual.itens.map((it, k) => ({ campo: `preço ${it.sku}`, de: it.valorUnitario, para: c.itens[k].valorUnitario }));
+  const mantidos = { desconto: atual.desconto, frete: atual.frete, outrasDespesas: atual.outras };
+  const obs = 'Desconto, frete e outras despesas ficam como vieram (a API não altera); o preço compensa para o total da NF bater com o Shopify.';
+  if (args.confirmar !== true) {
+    return { ok: true, executado: false, previa: true, ...resumo, totalEstimado: c.totalEstimado, mudancas, mantidos, observacao: obs };
   }
 
-  const resumo = {
-    pedido: p.numeroPedido, shopify: p.ecommerce?.numeroPedidoEcommerce, cliente: p.cliente?.nome,
-    totalAtual: Number(p.valorTotalPedido), totalShopify: S, totalEstimado,
-  };
-  if (!mudancas.length) return { ok: true, executado: false, nadaAFazer: true, ...resumo };
-  if (args.confirmar !== true) return { ok: true, executado: false, previa: true, ...resumo, mudancas };
-
-  const v2 = await tiny.obterPedidoV2(id);
-  let pedidoV2 = montarPedidoV2(p, v2, novos, { endereco, sedex });
-  await tiny.alterarPedidoV2(id, pedidoV2);
+  await tiny.atualizarItensPedido(id, (p.itens ?? []).map((i: any, k: number) => ({
+    produto: { id: i.produto?.id, tipo: i.produto?.tipo ?? 'P' },
+    quantidade: Number(i.quantidade),
+    valorUnitario: c.itens[k].valorUnitario,
+    infoAdicional: i.infoAdicional ?? '',
+  })));
   let depois = await tiny.obterPedido(id);
-
-  // Se o arredondamento do Tiny passou do Shopify, tira 1 centavo por vez do desconto (até 3).
-  for (let i = 0; i < 3 && Number(depois.valorTotalPedido) > S; i++) {
-    novos = { ...novos, desconto: r2(novos.desconto + 0.01) };
-    pedidoV2 = montarPedidoV2(p, v2, novos, { endereco, sedex });
-    await tiny.alterarPedidoV2(id, pedidoV2);
-    depois = await tiny.obterPedido(id);
-    mudancas.push({ campo: 'desconto (centavos)', de: r2(novos.desconto - 0.01), para: novos.desconto });
-  }
   const parcelas = await acertarParcelas(tiny, depois);
   if (parcelas) { mudancas.push(parcelas); depois = await tiny.obterPedido(id); }
 
-  const erros = verificarPedido(p, depois, novos, endereco, sedex);
+  const erros = verificarPedido(p, depois, novos);
   const diagDepois = diagnosticarTotal(Number(depois.valorTotalPedido), S);
   if (diagDepois !== 'correto') erros.push(`total ficou ${depois.valorTotalPedido} (Shopify ${S})`);
   return {
-    ok: erros.length === 0, executado: true, ...resumo, totalFinal: Number(depois.valorTotalPedido), mudancas,
-    verificacao: erros.length ? erros : 'ok',
+    ok: erros.length === 0, executado: true, ...resumo, totalEstimado: c.totalEstimado, totalFinal: Number(depois.valorTotalPedido),
+    mudancas, mantidos, verificacao: erros.length ? erros : 'ok',
     ...(erros.length ? { atencao: 'Pedido alterado mas a verificação falhou: NÃO gerar NF; pendência para o Ken.' } : {}),
   };
 }
@@ -461,7 +440,7 @@ export const ferramentas: Ferramenta[] = [
   {
     name: 'tiny_corrigir_pedido_b2c',
     description:
-      'ESCRITA. Corrige pedido B2C (pessoa física) importado do Shopify, situação 0 ou 3 e sem NF: divide preços, frete, desconto e outras despesas por 1,195 (IPI por fora) para o total ficar igual ao Shopify ou até R$ 0,01 abaixo, põe o depósito Grupo K e, se informado, corrige número, complemento e bairro do endereço. trocarParaSedex: true troca o envio para Correios / SEDEX: uso pontual, só quando o Ken pedir, nunca na rotina. Não mexe em cliente, SKU, quantidades nem no cadastro. Relê e verifica depois de salvar. Sem confirmar: true, só mostra a prévia.',
+      'ESCRITA. Corrige pedido B2C (pessoa física) importado do Shopify, situação 0 ou 3 e sem NF, pela API v3: ajusta só o preço unitário dos itens para o total da NF ficar igual ao Shopify ou até R$ 0,01 abaixo. Desconto, frete e outras despesas ficam como vieram (a API não altera); o preço compensa, então pode não ser Shopify ÷ 1,195. Endereço (endereco), depósito diferente de Grupo K e trocarParaSedex não são alterados: viram bloqueio para corrigir à mão. Não mexe em cliente, SKU, quantidades nem no cadastro. Relê e verifica depois de salvar. Sem confirmar: true, só mostra a prévia.',
     inputSchema: {
       type: 'object',
       properties: {
