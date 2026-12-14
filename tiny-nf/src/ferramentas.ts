@@ -191,13 +191,17 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
   const bloqueios = bloqueiosB2C(p);
   if (args.trocarParaSedex === true) bloqueios.push('trocarParaSedex não é possível pela API (v3 não altera envio); trocar à mão');
   if (p.deposito?.nome !== DEPOSITO_PADRAO) bloqueios.push(`depósito "${p.deposito?.nome}" (esperado ${DEPOSITO_PADRAO}); a API não altera depósito, corrigir à mão`);
+  // Endereço: diferença só de forma (acento, maiúscula, pontuação, bairro cortado pelo Tiny) é aceita.
+  // Diferença real: corrige o cadastro do cliente (PUT /contatos) e confere se o pedido recebeu.
+  const difs: Record<string, { de: string; para: string }> = {};
   if (args.endereco) {
     const e = enderecoDoPedido(p);
     for (const k of ['numero', 'complemento', 'bairro'] as const) {
       const novo = args.endereco[k];
-      if (novo !== undefined && String(novo).trim().toLowerCase() !== String(e[k] ?? '').trim().toLowerCase()) {
-        bloqueios.push(`endereço ${k} "${e[k] ?? ''}" deveria ser "${novo}"; a API não altera endereço, corrigir à mão`);
-      }
+      if (novo !== undefined && !mesmoCampoEndereco(k, e[k], novo)) difs[k] = { de: String(e[k] ?? ''), para: String(novo) };
+    }
+    if (Object.keys(difs).length && p.enderecoEntrega) {
+      bloqueios.push('endereço de entrega separado do cadastro: a API não altera, corrigir à mão');
     }
   }
   if (bloqueios.length) return { ok: false, executado: false, bloqueios };
@@ -208,7 +212,7 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
     totalAtual: Number(p.valorTotalPedido), totalShopify: S,
   };
   const diag = diagnosticarTotal(Number(p.valorTotalPedido), S);
-  if (diag === 'correto') return { ok: true, executado: false, nadaAFazer: true, ...resumo, totalEstimado: Number(p.valorTotalPedido) };
+  if (diag === 'correto' && !Object.keys(difs).length) return { ok: true, executado: false, nadaAFazer: true, ...resumo, totalEstimado: Number(p.valorTotalPedido) };
   // Já corrigido antes e a poucos centavos do Shopify (arredondamento do Tiny): só ajuste fino.
   const ajusteFino = diag === 'nao_reconhecido' && Math.abs(Number(p.valorTotalPedido) - S) <= 0.1;
   if (diag === 'nao_reconhecido' && !ajusteFino) {
@@ -217,11 +221,33 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
   const c = montarCorrecaoPreco(atual, S);
   if ('erro' in c) return { ok: false, executado: false, ...resumo, erro: c.erro };
   let novos: ValoresPedido = { ...atual, itens: c.itens };
-  const mudancas: Mudanca[] = atual.itens.map((it, k) => ({ campo: `preço ${it.sku}`, de: it.valorUnitario, para: c.itens[k].valorUnitario }));
+  const soEndereco = diag === 'correto';
+  const mudancas: Mudanca[] = soEndereco ? [] : atual.itens.map((it, k) => ({ campo: `preço ${it.sku}`, de: it.valorUnitario, para: c.itens[k].valorUnitario }));
   const mantidos = { desconto: atual.desconto, frete: atual.frete, outrasDespesas: atual.outras };
   const obs = 'Desconto, frete e outras despesas ficam como vieram (a API não altera); o preço compensa para o total da NF bater com o Shopify.';
+  for (const [k, d] of Object.entries(difs)) mudancas.unshift({ campo: `endereço ${k} (cadastro do cliente)`, de: d.de, para: d.para });
   if (args.confirmar !== true) {
     return { ok: true, executado: false, previa: true, ...resumo, totalEstimado: c.totalEstimado, mudancas, mantidos, observacao: obs };
+  }
+  if (Object.keys(difs).length) {
+    const cli = p.cliente ?? {};
+    const end = { ...(cli.endereco ?? {}) };
+    for (const [k, d] of Object.entries(difs)) end[k] = d.para;
+    await tiny.atualizarContato(cli.id, {
+      nome: cli.nome, tipoPessoa: cli.tipoPessoa, cpfCnpj: cli.cpfCnpj,
+      endereco: { endereco: end.endereco, numero: end.numero, complemento: end.complemento, bairro: end.bairro,
+        municipio: end.municipio, cep: end.cep, uf: end.uf, pais: end.pais },
+    });
+    const p2 = await tiny.obterPedido(id);
+    const e2 = enderecoDoPedido(p2);
+    const faltou = Object.entries(difs).filter(([k, d]) => !mesmoCampoEndereco(k, e2[k], d.para)).map(([k]) => k);
+    if (faltou.length) {
+      return { ok: false, executado: 'parcial', ...resumo, mudancas: mudancas.filter(m => m.campo.startsWith('endereço')),
+        erro: `Cadastro do cliente atualizado, mas o pedido manteve o endereço antigo (${faltou.join(', ')}). Corrigir o endereço no pedido à mão; preço NÃO foi alterado.` };
+    }
+    if (soEndereco) {
+      return { ok: true, executado: true, ...resumo, totalFinal: Number(p2.valorTotalPedido), mudancas, verificacao: 'ok' };
+    }
   }
 
   const gravar = (itens: ItemValor[]) => tiny.atualizarItensPedido(id, (p.itens ?? []).map((i: any, k: number) => ({
@@ -496,3 +522,12 @@ export const ferramentas: Ferramenta[] = [
     handler: criarExpedicao,
   },
 ];
+
+/** Compara campo de endereço ignorando acento, maiúscula e pontuação; bairro cortado pelo Tiny (30 caracteres) vale. */
+export function mesmoCampoEndereco(campo: string, tiny: unknown, shopify: unknown): boolean {
+  const n = (v: unknown) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const a = n(tiny), b = n(shopify);
+  if (a === b) return true;
+  if (campo === 'bairro' && String(tiny ?? '').length >= 29 && b.startsWith(a)) return true;
+  return false;
+}

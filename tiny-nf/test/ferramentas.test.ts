@@ -73,6 +73,11 @@ class FakeTiny {
     p.valorTotalPedido = r2(totalTiny(p) + (this.desvio.shift() ?? 0));
   }
   desvio: number[] = [];
+  contatoPropaga = true; chamadasContato: any[] = [];
+  async atualizarContato(_id: number, corpo: any) {
+    this.chamadasContato.push(corpo);
+    if (this.contatoPropaga) for (const p of this.pedidos.values()) p.cliente.endereco = { ...p.cliente.endereco, ...corpo.endereco };
+  }
   async atualizarPedido(id: number, corpo: any) {
     this.pedidos.get(id).pagamento.parcelas = corpo.pagamento.parcelas;
   }
@@ -128,17 +133,42 @@ test('corrigir: caso real #11148 (4 x 89,90, desconto 93,65) vira 79,05 e total 
   assert.equal(r.totalFinal, 265.95);
 });
 
-test('corrigir: endereço, depósito e Sedex errados viram bloqueio (API não altera)', async () => {
+test('corrigir: endereço — forma é aceita; diferença real corrige o cadastro; depósito e Sedex bloqueiam', async () => {
   const t = new FakeTiny(pedidoBase());
+  const r0: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, endereco: { numero: '25', bairro: 'CENTRO.' } }, t as any);
+  assert.equal(r0.previa, true);
+  assert.ok(!r0.mudancas.some((m: any) => m.campo.startsWith('endereço')), 'só forma: sem mudança de endereço');
   const r1: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, endereco: { complemento: 'apto 3' }, confirmar: true }, t as any);
-  assert.equal(r1.ok, false); assert.match(r1.bloqueios[0], /complemento/);
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(t.chamadasContato[0].endereco.complemento, 'apto 3');
+  assert.equal(t.chamadasContato[0].cpfCnpj, '000.000.000-00');
   const r2_: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, trocarParaSedex: true }, t as any);
   assert.equal(r2_.ok, false);
-  const r3: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, endereco: { numero: '25', bairro: 'centro' } }, t as any);
-  assert.equal(r3.ok, true, 'mesmo endereço (sem diferença de maiúsculas) não bloqueia');
+});
+
+test('corrigir: cadastro atualizado mas pedido não recebe o endereço → parcial, preço intacto', async () => {
+  const t = new FakeTiny(pedidoBase()); t.contatoPropaga = false;
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, endereco: { numero: '26' }, confirmar: true }, t as any);
+  assert.equal(r.ok, false); assert.equal(r.executado, 'parcial');
   assert.equal(t.chamadasItens.length, 0);
 });
 
+test('corrigir: só endereço errado com total já certo corrige só o cadastro', async () => {
+  const t = new FakeTiny(pedidoBase({ itens: [{ produto: { id: 539004560, sku: TEQ }, quantidade: 1, valorUnitario: 75.23 }], valorDesconto: 0 }));
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 89.9, endereco: { bairro: 'Vila Nova' }, confirmar: true }, t as any);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(t.chamadasItens.length, 0);
+  assert.equal(r.mudancas.length, 1);
+});
+
+test('mesmoCampoEndereco: acento, caixa, pontuação e bairro cortado', async () => {
+  const { mesmoCampoEndereco } = await import('../src/ferramentas.ts');
+  assert.ok(mesmoCampoEndereco('bairro', 'Sumaré', 'Sumare'));
+  assert.ok(mesmoCampoEndereco('complemento', 'trade center consultório luciana duran', 'trade center- consultório Luciana Duran'));
+  assert.ok(mesmoCampoEndereco('bairro', 'Conjunto Habitacional Padre Ma', 'Conjunto Habitacional Padre Manoel da Nóbrega'));
+  assert.ok(!mesmoCampoEndereco('bairro', 'Bom Fim', 'Rio Branco'));
+  assert.ok(!mesmoCampoEndereco('numero', '415 121', '415'));
+});
 test('corrigir: pedido já certo não faz nada', async () => {
   const t = new FakeTiny(pedidoBase({ itens: [{ produto: { id: 539004560, sku: TEQ }, quantidade: 1, valorUnitario: 75.23 }], valorDesconto: 0 }));
   const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 89.9, confirmar: true }, t as any);
