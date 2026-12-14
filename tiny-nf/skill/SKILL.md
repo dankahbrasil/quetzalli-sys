@@ -23,11 +23,12 @@ Rotina executada sem ninguém olhando (agendada de hora em hora numa sessão na 
 * Garrafas: SKUs `PRD-QTZ-RTD-00750-001` (Tequila & Maracujá), `-101` (Vodka, Caju & Acerola), `-201` (Gin, Morango & Graviola), `-301` (Cachaça, Cambuci & Abacaxi). Kits contam pelo número de garrafas da composição; SKU de composição desconhecida é pendência.
 * Observações da NF com linhas "0,00" do modelo de DIFAL são normais em venda dentro de SP.
 
-## Caixas e volumes
+## Caixas, volumes e separação por forma de envio
 
-* Toda NF sai com **1 volume (1 caixa)**. Nunca emitir NF com volumes diferente de 1.
-* Caixas de **6, 4, 2 e 1 garrafa**: 1 → 1; 2 → 2; 3 ou 4 → 4; 5 ou 6 → 6.
-* Pedido com **mais de 6 garrafas** é separado em partes de até 6 (8 = 6 + 2; 10 = 6 + 4; 13 = 6 + 6 + 1). Cada parte vira uma NF com 1 volume.
+* Caixas de **6, 4, 2 e 1 garrafa**: 1 → 1; 2 → 2; 3 ou 4 → 4; 5 ou 6 → 6. Até 6 garrafas: 1 NF com 1 volume, em qualquer forma de envio.
+* **Correios** (uma etiqueta por NF): pedido com mais de 6 garrafas é separado em partes de até 6 (8 = 6 + 2; 10 = 6 + 4; 13 = 6 + 6 + 1). Cada parte vira uma NF com 1 volume.
+* **Olist Envios** (gera uma etiqueta por volume informado): pedido com mais de 6 garrafas **não** é separado. Vira 1 NF e a expedição leva um volume por caixa (12 = 2 caixas de 6). Se as caixas ficarem de tamanhos diferentes (7 = 6 + 1, 8 = 6 + 2), a expedição dessa NF é pendência para o Ken definir os volumes à mão.
+* Outra forma de envio (Lalamove etc.) com mais de 6 garrafas: pendência.
 
 ## Escopo
 
@@ -41,23 +42,24 @@ Ficam de fora (só listar no resumo): B2B (cliente PJ no Tiny, categoria EVENTO,
 2. **Espelhar Shopify x Tiny** (`tiny_pedido_por_numero_shopify`): itens e quantidades, total, frete, forma de envio, cliente (nome, CPF), endereço (número, complemento, bairro, CEP).
    * Pago há mais de 4 horas e ausente no Tiny: pendência "não importado".
    * Cancelado no Shopify e aberto no Tiny: pendência "cancelar no Tiny" (não cancele).
-   * Nome ou CPF do cliente, SKU, quantidade, itens faltando ou sobrando, forma de envio em branco ou diferente do Shopify: nunca corrigir; pendência com a descrição exata.
+   * Nome ou CPF do cliente, SKU, quantidade, itens faltando ou sobrando, forma de envio em branco ou diferente do Shopify: nunca corrigir; pendência com a descrição exata. Exceção: frete do Shopify "Sedex 12" (Frenet, código 03140) entra no Tiny como Olist Envios sem forma de frete; esse caso é corrigido no passo 3 para Correios / SEDEX.
 3. **Corrigir** com `tiny_corrigir_pedido_b2c`, passando `valorShopify` (total pago) e, quando o endereço do Tiny estiver errado, `endereco` com `numero`, `complemento` e `bairro` tirados do Shopify (número do `address1`; complemento do primeiro trecho do `address2`; bairro do último trecho, sem repetir o bairro no complemento).
-   * Rode a prévia. Confira que as mudanças são só preços ÷ 1,195, frete, desconto, outras despesas, depósito e os campos de endereço pedidos, e que o `totalEstimado` é igual ao Shopify ou até R$ 0,01 abaixo. Então confirme.
+   * Frete "Sedex 12" no Shopify: passe também `trocarParaSedex: true`.
+   * Rode a prévia. Confira que as mudanças são só preços ÷ 1,195, frete, desconto, outras despesas, depósito, os campos de endereço pedidos e, se pedido, o envio para Correios / SEDEX, e que o `totalEstimado` é igual ao Shopify ou até R$ 0,01 abaixo. Então confirme.
    * Se a resposta vier com `ok: false`, `bloqueios`, `erro` ou `verificacao` diferente de "ok": não siga com o pedido; pendência com o texto devolvido.
    * `nadaAFazer: true`: siga.
    * Observações e parcelas que não fecham: `tiny_atualizar_pedido`.
 4. **Avaliar de novo.** `tiny_auditar_pedido` com `valorShopify`. Só segue com **zero alertas**, ou com o único alerta "Total do Tiny X diferente do esperado Y" com X exatamente R$ 0,01 abaixo de Y. Qualquer outro alerta: pendência com o texto.
-5. **Separar acima de 6 garrafas** com `tiny_desmembrar_pedido` (`valorShopify`). Prévia: confira que cada parte tem até 6 garrafas, a caixa de cada parte e `confere: true`; então confirme. A parte 1 fica no pedido original (vínculo com o Shopify e frete); as demais viram pedidos novos "Parte k/n do pedido Shopify #X". Resposta com `ok: false` ou `executado: "parcial"`: não gere NF de nenhuma parte; pendência com o texto, em destaque. Audite cada parte (sem `valorShopify`; confira a soma das partes com o Shopify). Pedido acima de 6 garrafas nunca é faturado inteiro.
+5. **Separar acima de 6 garrafas (só Correios)** com `tiny_desmembrar_pedido` (`valorShopify`). Olist Envios devolve `nadaAFazer` com a quantidade de volumes: siga para a NF única. Outra forma de envio devolve erro: pendência. Prévia: confira que cada parte tem até 6 garrafas, a caixa de cada parte e `confere: true`; então confirme. A parte 1 fica no pedido original (vínculo com o Shopify e frete); as demais viram pedidos novos "Parte k/n do pedido Shopify #X". Resposta com `ok: false` ou `executado: "parcial"`: não gere NF de nenhuma parte; pendência com o texto, em destaque. Audite cada parte (sem `valorShopify`; confira a soma das partes com o Shopify). Pedido dos Correios acima de 6 garrafas nunca é faturado inteiro.
 6. **Gerar a NF** de cada pedido ou parte: `tiny_gerar_nota_do_pedido` com `confirmar: true` (com `valorShopify` quando não foi separado). `ignorarAlertas: true` só na exceção aceita do passo 4.
-7. **Revisar a NF** (`tiny_obter_nota`), inclusive as pendentes encontradas no passo 1: valor total = total do pedido (e = Shopify ou até R$ 0,01 abaixo, se não separado); mesmos itens e quantidades; preço unitário = Shopify ÷ 1,195; CFOP 5101 ou 6107 (6108 é pendência); destinatário com nome e CPF do Shopify; endereço com número, complemento e bairro certos; forma de envio preenchida; até 6 garrafas; **`qtdVolumes` = 1**; situação Pendente (1) e sem chave. Qualquer divergência: não emitir, pendência (NF não se corrige nesta rotina).
+7. **Revisar a NF** (`tiny_obter_nota`), inclusive as pendentes encontradas no passo 1: valor total = total do pedido (e = Shopify ou até R$ 0,01 abaixo, se não separado); mesmos itens e quantidades; preço unitário = Shopify ÷ 1,195; CFOP 5101 ou 6107 (6108 é pendência); destinatário com nome e CPF do Shopify; endereço com número, complemento e bairro certos; forma de envio preenchida; até 6 garrafas (Olist pode ter mais, numa NF só); **`qtdVolumes` = 1** (Olist acima de 6: 1 ou o número de caixas); situação Pendente (1) e sem chave. Qualquer divergência: não emitir, pendência (NF não se corrige nesta rotina).
 8. **Emitir** com `tiny_emitir_nota`, `confirmar: true`, uma por vez. Rejeição da SEFAZ: registre o motivo e PARE as emissões desta execução. Limite de 40 notas por execução.
-9. **Criar a expedição** com `tiny_criar_expedicao` passando os ids das NFs autorizadas nesta execução (e as autorizadas antes ainda sem expedição). Prévia: confira um agrupamento por forma de envio e a embalagem de cada NF (Caixa de Transporte QTZ 750 de 1, 2, 4 ou 6). Confirme. NFs em `recusadas` ou linhas com `erro`: pendência. A ferramenta não conclui a expedição nem gera etiqueta: isso fica com o Ken.
+9. **Criar a expedição** com `tiny_criar_expedicao` passando os ids das NFs autorizadas nesta execução (e as autorizadas antes ainda sem expedição). Prévia: confira um agrupamento por forma de envio e a embalagem de cada NF (Caixa de Transporte QTZ 750 de 1, 2, 4 ou 6). Olist acima de 6 garrafas aparece com `volumes` = número de caixas. Confirme. NFs em `recusadas` ou linhas com `erro`: pendência. A ferramenta não conclui a expedição nem gera etiqueta: isso fica com o Ken.
 
 ## Nunca
 
 * Emitir sem auditoria limpa e revisão da NF.
-* Emitir NF com volumes diferente de 1, com mais de 6 garrafas, ou de pedido cuja correção ou separação voltou com `ok: false`.
+* Emitir NF dos Correios com volumes diferente de 1 ou com mais de 6 garrafas, ou NF de pedido cuja correção ou separação voltou com `ok: false`.
 * Cancelar ou inutilizar NF, cancelar ou excluir pedido, alterar preço de produto, lista de preço ou cadastro de cliente.
 * Alterar qualquer coisa no Shopify.
 * Emitir ou corrigir pedido B2B.

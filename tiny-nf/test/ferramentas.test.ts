@@ -56,6 +56,10 @@ class FakeTiny {
     p.deposito = { id: 758516154, nome: v2.nome_deposito };
     p.cliente.endereco = { ...p.cliente.endereco, numero: v2.cliente.numero, complemento: v2.cliente.complemento, bairro: v2.cliente.bairro };
     p.observacoes = v2.obs;
+    if (v2.forma_envio === 'C') {
+      p.transportador = { ...p.transportador, id: 543699600, formaEnvio: { id: 538981228, nome: 'Correios' },
+        formaFrete: v2.forma_frete === 'SEDEX' ? { id: 756670844, nome: 'SEDEX' } : null };
+    }
     p.valorTotalPedido = totalTiny(p);
   }
   async atualizarPedido(id: number, corpo: any) {
@@ -123,8 +127,44 @@ test('corrigir: recusa B2B e pedido com NF', async () => {
   assert.equal(r2_.ok, false);
 });
 
-test('desmembrar: 8 garrafas viram 6 + 2 e a soma fecha', async () => {
-  const p = pedidoBase({ itens: [
+const CORREIOS = { id: 543699600, fretePorConta: 'R', formaEnvio: { id: 538981228, nome: 'Correios' }, formaFrete: { id: 756670844, nome: 'SEDEX' } };
+const comGarrafas = (teq: number, cac: number, over: any = {}) => pedidoBase({ itens: [
+  { produto: { id: 539004560, sku: TEQ, descricao: 'Tequila' }, quantidade: teq, valorUnitario: 75.23 },
+  { produto: { id: 747142402, sku: CAC, descricao: 'Cachaça' }, quantidade: cac, valorUnitario: 54.31 },
+].filter(i => i.quantidade > 0), valorDesconto: 0, ...over });
+
+test('corrigir: troca Sedex 12 para Correios / SEDEX', async () => {
+  const t = new FakeTiny(pedidoBase({ transportador: { id: 743736642, fretePorConta: 'R', formaEnvio: { id: 751664044, nome: 'Olist Envios' }, formaFrete: null } }));
+  const prev: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, trocarParaSedex: true }, t as any);
+  assert.ok(prev.mudancas.some((m: any) => m.campo === 'envio' && m.para === 'Correios / SEDEX'));
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, trocarParaSedex: true, confirmar: true }, t as any);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(t.chamadasV2[0].forma_envio, 'C');
+  assert.equal(t.chamadasV2[0].forma_frete, 'SEDEX');
+  assert.equal(t.pedidos.get(1).transportador.formaFrete.id, 756670844);
+});
+
+test('desmembrar: Olist não separa; 12 garrafas = 2 volumes de 6, 7 garrafas = manual', async () => {
+  const p12 = comGarrafas(12, 0); const t12 = new FakeTiny(p12);
+  const r12: any = await ferramenta('tiny_desmembrar_pedido').handler({ idPedido: 1, valorShopify: p12.valorTotalPedido, confirmar: true }, t12 as any);
+  assert.equal(r12.nadaAFazer, true, JSON.stringify(r12));
+  assert.match(r12.observacao, /2 volumes \(caixa de 6\)/);
+  assert.equal(t12.chamadasV2.length, 0);
+  const p7 = comGarrafas(5, 2);
+  const r7: any = await ferramenta('tiny_desmembrar_pedido').handler({ idPedido: 1, valorShopify: p7.valorTotalPedido }, new FakeTiny(p7) as any);
+  assert.equal(r7.ok, false);
+  assert.match(r7.erro, /6 \+ 1/);
+});
+
+test('desmembrar: forma de envio que não é Correios nem Olist é manual', async () => {
+  const p = comGarrafas(8, 0, { transportador: { id: 1, formaEnvio: { id: 716251699, nome: 'Lalamove' } } });
+  const r: any = await ferramenta('tiny_desmembrar_pedido').handler({ idPedido: 1, valorShopify: p.valorTotalPedido }, new FakeTiny(p) as any);
+  assert.equal(r.ok, false);
+  assert.match(r.erro, /Lalamove/);
+});
+
+test('desmembrar: Correios com 8 garrafas viram 6 + 2 e a soma fecha', async () => {
+  const p = pedidoBase({ transportador: CORREIOS, itens: [
     { produto: { id: 539004560, sku: TEQ, descricao: 'Tequila' }, quantidade: 6, valorUnitario: 75.23 },
     { produto: { id: 747142402, sku: CAC, descricao: 'Cachaça' }, quantidade: 2, valorUnitario: 54.31 },
   ], valorDesconto: 50, valorFrete: 20 });
@@ -157,4 +197,17 @@ test('expedição: caixa certa por NF e recusa NF com 2 volumes', async () => {
   assert.deepEqual(r.agrupamentos[0].notas.map((n: any) => n.embalagem),
     ['Caixa de Transporte - 4 UN - QTZ 750', 'Caixa de Transporte - 1 UN - QTZ 750']);
   assert.equal(r.recusadas[0].id, 3);
+});
+
+test('expedição: Olist com 12 garrafas = 2 volumes; Correios com 8 garrafas é recusada', async () => {
+  const t = new FakeTiny();
+  t.notas.set(1, { id: 1, numero: '1', tipo: 'S', situacao: '6', qtdVolumes: 1, idFormaEnvio: 751664044,
+    cliente: { nome: 'X', tipoPessoa: 'F' }, itens: [{ codigo: TEQ, quantidade: 12 }] });
+  t.notas.set(2, { id: 2, numero: '2', tipo: 'S', situacao: '6', qtdVolumes: 1, idFormaEnvio: 538981228,
+    cliente: { nome: 'Y', tipoPessoa: 'F' }, itens: [{ codigo: TEQ, quantidade: 8 }] });
+  const r: any = await ferramenta('tiny_criar_expedicao').handler({ idsNotas: [1, 2], confirmar: true }, t as any);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(r.agrupamentos[0].notas[0], { nf: '1', embalagem: 'Caixa de Transporte - 6 UN - QTZ 750', volumes: 2 });
+  assert.equal(t.ags.get(r.agrupamentos[0].idAgrupamento).expedicoes[0].volume.quantidadeVolumes, 2);
+  assert.match(r.recusadas[0].motivo, /devia ter sido separado/);
 });

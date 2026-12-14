@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  caixaPara, contarGarrafas, diagnosticarTotal, montarCorrecao, planoDesmembramento, planoPartes,
+  caixaPara, contarGarrafas, modoEnvio, volumesOlist, diagnosticarTotal, montarCorrecao, planoDesmembramento, planoPartes,
   r2, separarEndereco, semIpi, somaConfere, somaProdutos, type ItemValor,
 } from '../src/regras.ts';
 
@@ -91,4 +91,13 @@ test('separação de 13 garrafas: 6 + 6 + 1, mesmo sabor junto e soma fecha', ()
 
 test('separação recusa kit', () => {
   assert.throws(() => planoDesmembramento({ itens: [item('KIT-X', 2, 10)], frete: 0, desconto: 0, outras: 0 }));
+});
+
+test('modo de envio e volumes Olist', () => {
+  assert.equal(modoEnvio(538981228), 'correios');
+  assert.equal(modoEnvio('751664044'), 'olist');
+  assert.equal(modoEnvio(716251699), 'outro');
+  assert.deepEqual(volumesOlist(12), { caixa: 6, quantidade: 2 });
+  assert.deepEqual(volumesOlist(18), { caixa: 6, quantidade: 3 });
+  assert.ok('erro' in volumesOlist(8));
 });

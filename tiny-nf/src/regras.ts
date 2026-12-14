@@ -26,6 +26,40 @@ export const EMBALAGENS: Record<TamanhoCaixa, {
 export const DEPOSITO_PADRAO = 'Grupo K';
 export const MAX_GARRAFAS_POR_CAIXA = 6;
 
+// Formas de envio no Tiny (dez/2026).
+export const FORMA_ENVIO = { OLIST: 751664044, CORREIOS: 538981228 } as const;
+// Correios / SEDEX no Tiny, para pedidos que entraram com "Sedex 12" e vieram como Olist sem forma de frete.
+export const CORREIOS_SEDEX = {
+  transportador: { id: 543699600, nome: 'EMPRESA BRASILEIRA DE CORREIOS E TELEGRAFOS' },
+  formaEnvio: { id: FORMA_ENVIO.CORREIOS, codigoV2: 'C' },
+  formaFrete: { id: 756670844, nome: 'SEDEX' },
+} as const;
+
+/**
+ * Correios emite uma etiqueta por NF: pedido acima de 6 garrafas é separado em várias NFs.
+ * Olist Envios gera as etiquetas pela quantidade de volumes da expedição: NF única, vários volumes.
+ * Outras formas de envio: decisão manual.
+ */
+export type ModoEnvio = 'correios' | 'olist' | 'outro';
+export function modoEnvio(idFormaEnvio: unknown): ModoEnvio {
+  const id = Number(idFormaEnvio);
+  if (id === FORMA_ENVIO.CORREIOS) return 'correios';
+  if (id === FORMA_ENVIO.OLIST) return 'olist';
+  return 'outro';
+}
+
+/** Caixas de um envio Olist com várias caixas: 13 -> [6, 6, 1]; 12 -> [6, 6]. */
+export function caixasDoEnvio(garrafas: number): TamanhoCaixa[] {
+  return planoPartes(garrafas).map(caixaPara);
+}
+
+/** Envio Olist com mais de 6 garrafas só vai automático se todas as caixas forem do mesmo tamanho. */
+export function volumesOlist(garrafas: number): { caixa: TamanhoCaixa; quantidade: number } | { erro: string } {
+  const caixas = caixasDoEnvio(garrafas);
+  if (caixas.every(c => c === caixas[0])) return { caixa: caixas[0], quantidade: caixas.length };
+  return { erro: `caixas de tamanhos diferentes (${caixas.join(' + ')}): definir os volumes à mão na expedição` };
+}
+
 /** Arredonda para centavos sem o erro de ponto flutuante (1.005 -> 1.01). */
 export function r2(v: number): number {
   return Math.round((v + Number.EPSILON) * 100) / 100;

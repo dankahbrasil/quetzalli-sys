@@ -4,9 +4,9 @@ Três ferramentas novas para o conector do Tiny (worker `quetzalli-tiny`). Com e
 
 | Ferramenta | O que faz |
 |---|---|
-| `tiny_corrigir_pedido_b2c` | Corrige um pedido B2C que veio do Shopify com o IPI somado por cima: divide preços, frete, outras despesas e desconto por 1,195 e ajusta o desconto em centavos para o total ficar igual ao Shopify ou até R$ 0,01 abaixo. Também acerta o depósito Grupo K, o número, o complemento e o bairro do endereço, e a parcela. Mantém o mesmo pedido e o vínculo com o Shopify. |
-| `tiny_desmembrar_pedido` | Divide um pedido com mais de 6 garrafas em partes de até 6. A parte 1 fica no pedido original; as outras viram pedidos novos com a observação "Parte k/n do pedido Shopify #X". A soma das partes fecha com o Shopify. |
-| `tiny_criar_expedicao` | Cria a expedição das NFs autorizadas, agrupadas por forma de envio, com a caixa certa (1, 2, 4 ou 6 garrafas) e 1 volume. Não conclui a expedição e não gera etiqueta. |
+| `tiny_corrigir_pedido_b2c` | Corrige um pedido B2C que veio do Shopify com o IPI somado por cima: divide preços, frete, outras despesas e desconto por 1,195 e ajusta o desconto em centavos para o total ficar igual ao Shopify ou até R$ 0,01 abaixo. Também acerta o depósito Grupo K, o número, o complemento e o bairro do endereço, e a parcela. Com `trocarParaSedex: true`, troca o envio para Correios / SEDEX (pedidos "Sedex 12" que entraram como Olist). Mantém o mesmo pedido e o vínculo com o Shopify. |
+| `tiny_desmembrar_pedido` | Divide um pedido dos **Correios** com mais de 6 garrafas em partes de até 6, porque os Correios emitem uma etiqueta por NF. A parte 1 fica no pedido original; as outras viram pedidos novos com a observação "Parte k/n do pedido Shopify #X". A soma das partes fecha com o Shopify. **Olist Envios não separa**: a Olist gera uma etiqueta por volume, então o pedido vira uma NF só com um volume por caixa. |
+| `tiny_criar_expedicao` | Cria a expedição das NFs autorizadas, agrupadas por forma de envio, com a caixa certa (1, 2, 4 ou 6 garrafas). Até 6 garrafas: 1 volume. Olist acima de 6: um volume por caixa, quando as caixas são do mesmo tamanho (12 = 2 de 6); com tamanhos diferentes, fica para o Ken. Não conclui a expedição e não gera etiqueta. |
 
 Todas devolvem uma prévia. Só gravam no Tiny com `confirmar: true`. As três recusam pedidos B2B (cliente PJ), pedidos que já têm NF e kits de composição desconhecida.
 
@@ -16,7 +16,7 @@ Todas devolvem uma prévia. Só gravam no Tiny com `confirmar: true`. As três r
 - `src/tiny.ts`: cliente da API do Tiny (v3 com OAuth e v2 com token).
 - `src/ferramentas.ts`: as três ferramentas no formato `{name, description, inputSchema, handler}`.
 - `skill/SKILL.md`: nova versão da skill `emissao-nf-quetzalli`, sem navegador.
-- `test/`: 19 testes, inclusive com totais reais (#11147, #11141, #11140, #11134, #11126).
+- `test/`: 24 testes, inclusive com totais reais (#11147, #11141, #11140, #11134, #11126).
 
 ## Por que a API v2
 
@@ -51,7 +51,8 @@ Precisa do Node 22.6 ou mais novo (roda TypeScript direto com `--experimental-st
    - a API v2 aceitar o JSON enviado;
    - o arredondamento do Tiny;
    - os nomes dos campos de endereço no POST da v3, que valem para as partes do desmembramento;
-   - o formato do PUT da expedição.
+   - o formato do PUT da expedição;
+   - o código da forma de envio Correios na API v2 (`C`) e o nome da forma de frete `SEDEX`, usados na troca do Sedex 12.
 3. **Modo sombra por alguns dias.** Rodar a skill nova só com prévias e comparar com o que é feito hoje.
 4. **Ligar a rotina**, de hora em hora numa sessão na nuvem ou nos horários atuais (06:30 e 21:00).
 

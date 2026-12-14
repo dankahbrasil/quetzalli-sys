@@ -3,12 +3,13 @@
 // pedido ou a nota pela API e devolvem a verificação campo a campo.
 //
 //   tiny_corrigir_pedido_b2c  preço, frete e desconto ÷ 1,195, depósito Grupo K e endereço
-//   tiny_desmembrar_pedido    pedido acima de 6 garrafas em partes de até 6 (uma NF por caixa)
+//   tiny_desmembrar_pedido    pedido Correios acima de 6 garrafas em partes de até 6 (uma NF por caixa);
+//                             Olist Envios não separa (uma NF, vários volumes)
 //   tiny_criar_expedicao      agrupamento de expedição com a caixa certa em cada NF (sem concluir)
 
 import {
-  DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, montarCorrecao,
-  planoDesmembramento, r2, somaConfere, type ItemValor, type Parte, type ValoresPedido,
+  CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio,
+  montarCorrecao, planoDesmembramento, r2, somaConfere, volumesOlist, type ItemValor, type Parte, type ValoresPedido,
 } from './regras.ts';
 import { Tiny } from './tiny.ts';
 
@@ -69,6 +70,7 @@ function enderecoDoPedido(p: any): any {
 function montarPedidoV2(p: any, v2: any, valores: ValoresPedido, extra: {
   endereco?: { numero?: string; complemento?: string; bairro?: string };
   observacoes?: string;
+  sedex?: boolean; // troca o envio para Correios / SEDEX
 }): any {
   const c = p.cliente ?? {};
   const end = { ...(c.endereco ?? {}) };
@@ -118,6 +120,11 @@ function montarPedidoV2(p: any, v2: any, valores: ValoresPedido, extra: {
       cidade: entrega.municipio, uf: entrega.uf, fone: entrega.telefone, nome_destinatario: entrega.nomeDestinatario,
     };
   }
+  if (extra.sedex) {
+    pedido.nome_transportador = CORREIOS_SEDEX.transportador.nome;
+    pedido.forma_envio = CORREIOS_SEDEX.formaEnvio.codigoV2;
+    pedido.forma_frete = CORREIOS_SEDEX.formaFrete.nome;
+  }
   if (p.vendedor?.id) pedido.id_vendedor = p.vendedor.id;
   return pedido;
 }
@@ -143,14 +150,17 @@ async function acertarParcelas(tiny: Tiny, p: any): Promise<Mudanca | null> {
 }
 
 /** Confere, depois de salvar, que só mudou o que devia. */
-function verificarPedido(antes: any, depois: any, esperado: ValoresPedido, endereco?: any): string[] {
+function verificarPedido(antes: any, depois: any, esperado: ValoresPedido, endereco?: any, sedex?: boolean): string[] {
   const erros: string[] = [];
   const igual = (a: unknown, b: unknown) => String(a ?? '') === String(b ?? '');
   if (!igual(depois.ecommerce?.numeroPedidoEcommerce, antes.ecommerce?.numeroPedidoEcommerce)) erros.push('vínculo com o Shopify mudou');
   if (!igual(depois.cliente?.cpfCnpj, antes.cliente?.cpfCnpj)) erros.push('CPF do cliente mudou');
   if (!igual(depois.cliente?.nome, antes.cliente?.nome)) erros.push('nome do cliente mudou');
   if (!igual(depois.naturezaOperacao?.id, antes.naturezaOperacao?.id)) erros.push('natureza de operação mudou');
-  if (!igual(depois.transportador?.formaEnvio?.id, antes.transportador?.formaEnvio?.id)) erros.push('forma de envio mudou');
+  if (sedex) {
+    if (!igual(depois.transportador?.formaEnvio?.id, CORREIOS_SEDEX.formaEnvio.id)) erros.push(`forma de envio ficou "${depois.transportador?.formaEnvio?.nome}" (esperado Correios)`);
+    if (!igual(depois.transportador?.formaFrete?.id, CORREIOS_SEDEX.formaFrete.id)) erros.push(`forma de frete ficou "${depois.transportador?.formaFrete?.nome}" (esperado SEDEX)`);
+  } else if (!igual(depois.transportador?.formaEnvio?.id, antes.transportador?.formaEnvio?.id)) erros.push('forma de envio mudou');
   if (depois.deposito?.nome !== DEPOSITO_PADRAO) erros.push(`depósito ficou "${depois.deposito?.nome}"`);
   if (![0, 3].includes(Number(depois.situacao))) erros.push(`situação ficou ${depois.situacao}`);
   const itensDepois = valoresDoPedido(depois);
@@ -200,6 +210,12 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
     if (atual.outras !== c.outras) mudancas.push({ campo: 'outras despesas', de: atual.outras, para: c.outras });
   }
   if (p.deposito?.nome !== DEPOSITO_PADRAO) mudancas.push({ campo: 'depósito', de: p.deposito?.nome, para: DEPOSITO_PADRAO });
+  const t = p.transportador ?? {};
+  const sedex = args.trocarParaSedex === true
+    && !(Number(t.formaEnvio?.id) === CORREIOS_SEDEX.formaEnvio.id && Number(t.formaFrete?.id) === CORREIOS_SEDEX.formaFrete.id);
+  if (sedex) {
+    mudancas.push({ campo: 'envio', de: [t.formaEnvio?.nome, t.formaFrete?.nome].filter(Boolean).join(' / ') || '(vazio)', para: 'Correios / SEDEX' });
+  }
   let endereco: any;
   if (args.endereco) {
     const e = enderecoDoPedido(p);
@@ -222,14 +238,14 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
   if (args.confirmar !== true) return { ok: true, executado: false, previa: true, ...resumo, mudancas };
 
   const v2 = await tiny.obterPedidoV2(id);
-  let pedidoV2 = montarPedidoV2(p, v2, novos, { endereco });
+  let pedidoV2 = montarPedidoV2(p, v2, novos, { endereco, sedex });
   await tiny.alterarPedidoV2(id, pedidoV2);
   let depois = await tiny.obterPedido(id);
 
   // Se o arredondamento do Tiny passou do Shopify, tira 1 centavo por vez do desconto (até 3).
   for (let i = 0; i < 3 && Number(depois.valorTotalPedido) > S; i++) {
     novos = { ...novos, desconto: r2(novos.desconto + 0.01) };
-    pedidoV2 = montarPedidoV2(p, v2, novos, { endereco });
+    pedidoV2 = montarPedidoV2(p, v2, novos, { endereco, sedex });
     await tiny.alterarPedidoV2(id, pedidoV2);
     depois = await tiny.obterPedido(id);
     mudancas.push({ campo: 'desconto (centavos)', de: r2(novos.desconto - 0.01), para: novos.desconto });
@@ -237,7 +253,7 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
   const parcelas = await acertarParcelas(tiny, depois);
   if (parcelas) { mudancas.push(parcelas); depois = await tiny.obterPedido(id); }
 
-  const erros = verificarPedido(p, depois, novos, endereco);
+  const erros = verificarPedido(p, depois, novos, endereco, sedex);
   const diagDepois = diagnosticarTotal(Number(depois.valorTotalPedido), S);
   if (diagDepois !== 'correto') erros.push(`total ficou ${depois.valorTotalPedido} (Shopify ${S})`);
   return {
@@ -265,6 +281,17 @@ async function desmembrarPedido(args: any, tiny: Tiny) {
   const { garrafas, desconhecidos } = contarGarrafas(valores.itens);
   if (desconhecidos.length) return { ok: false, executado: false, erro: `SKU sem composição conhecida: ${desconhecidos.join(', ')}` };
   if (garrafas <= 6) return { ok: true, executado: false, nadaAFazer: true, garrafas, caixa: caixaPara(garrafas) };
+  const modo = modoEnvio(p.transportador?.formaEnvio?.id);
+  if (modo === 'olist') {
+    const v = volumesOlist(garrafas);
+    return 'erro' in v
+      ? { ok: false, executado: false, garrafas, envio: 'Olist Envios', erro: `Olist Envios não separa o pedido, mas ${v.erro}` }
+      : { ok: true, executado: false, nadaAFazer: true, garrafas, envio: 'Olist Envios',
+          observacao: `Olist Envios não separa: uma NF só, expedição com ${v.quantidade} volumes (caixa de ${v.caixa}).` };
+  }
+  if (modo !== 'correios') {
+    return { ok: false, executado: false, garrafas, erro: `Forma de envio "${p.transportador?.formaEnvio?.nome ?? 'vazia'}": separação só é automática nos Correios; decidir à mão.` };
+  }
 
   let partes: Parte[];
   try { partes = planoDesmembramento(valores, S); } catch (e: any) { return { ok: false, executado: false, erro: e.message }; }
@@ -348,7 +375,7 @@ async function criarExpedicao(args: any, tiny: Tiny) {
   const ids: number[] = (args.idsNotas ?? []).map(Number).filter(Boolean);
   if (!ids.length) return { ok: false, erro: 'Informe idsNotas.' };
 
-  const prontas: { id: number; numero: string; cliente: string; garrafas: number; caixa: 1 | 2 | 4 | 6; formaEnvio: number }[] = [];
+  const prontas: { id: number; numero: string; cliente: string; garrafas: number; caixa: 1 | 2 | 4 | 6; volumes: number; formaEnvio: number }[] = [];
   const recusadas: { id: number; motivo: string }[] = [];
   for (const id of ids) {
     const nf = await tiny.obterNota(id);
@@ -356,20 +383,35 @@ async function criarExpedicao(args: any, tiny: Tiny) {
       nf.tipo !== 'S' ? 'não é NF de saída'
       : !['6', '7'].includes(String(nf.situacao)) ? `situação ${nf.situacao} (precisa estar autorizada)`
       : nf.cliente?.tipoPessoa !== 'F' ? 'cliente não é pessoa física'
-      : Number(nf.qtdVolumes) !== 1 ? `NF com ${nf.qtdVolumes} volumes`
       : !nf.idFormaEnvio ? 'NF sem forma de envio'
       : null;
     if (motivo) { recusadas.push({ id, motivo }); continue; }
     const { garrafas, desconhecidos } = contarGarrafas((nf.itens ?? []).map((i: any) => ({ sku: i.codigo, quantidade: Number(i.quantidade) })));
     if (desconhecidos.length) { recusadas.push({ id, motivo: `itens que não são garrafa: ${desconhecidos.join(', ')}` }); continue; }
-    if (garrafas < 1 || garrafas > 6) { recusadas.push({ id, motivo: `${garrafas} garrafas na NF` }); continue; }
-    prontas.push({ id, numero: nf.numero, cliente: nf.cliente?.nome, garrafas, caixa: caixaPara(garrafas), formaEnvio: Number(nf.idFormaEnvio) });
+    if (garrafas < 1) { recusadas.push({ id, motivo: 'NF sem garrafas' }); continue; }
+    const modo = modoEnvio(nf.idFormaEnvio);
+    const base = { id, numero: nf.numero, cliente: nf.cliente?.nome, garrafas, formaEnvio: Number(nf.idFormaEnvio) };
+    if (garrafas <= 6) {
+      // Uma caixa: vale para Correios, Olist e outras formas.
+      if (Number(nf.qtdVolumes) !== 1) { recusadas.push({ id, motivo: `NF com ${nf.qtdVolumes} volumes para ${garrafas} garrafas` }); continue; }
+      prontas.push({ ...base, caixa: caixaPara(garrafas), volumes: 1 });
+    } else if (modo === 'olist') {
+      // Olist Envios: NF única, uma etiqueta por volume da expedição.
+      const v = volumesOlist(garrafas);
+      if ('erro' in v) { recusadas.push({ id, motivo: v.erro }); continue; }
+      if (![1, v.quantidade].includes(Number(nf.qtdVolumes))) { recusadas.push({ id, motivo: `NF com ${nf.qtdVolumes} volumes (esperado ${v.quantidade})` }); continue; }
+      prontas.push({ ...base, caixa: v.caixa, volumes: v.quantidade });
+    } else {
+      recusadas.push({ id, motivo: modo === 'correios'
+        ? `${garrafas} garrafas numa NF dos Correios: o pedido devia ter sido separado (uma etiqueta por NF)`
+        : `${garrafas} garrafas com forma de envio que não é Olist nem Correios` });
+    }
   }
 
   const grupos = new Map<number, typeof prontas>();
   for (const n of prontas) grupos.set(n.formaEnvio, [...(grupos.get(n.formaEnvio) ?? []), n]);
   const previa = [...grupos.entries()].map(([forma, notas]) => ({
-    idFormaEnvio: forma, notas: notas.map(n => ({ nf: n.numero, cliente: n.cliente, garrafas: n.garrafas, embalagem: EMBALAGENS[n.caixa].nome })),
+    idFormaEnvio: forma, notas: notas.map(n => ({ nf: n.numero, cliente: n.cliente, garrafas: n.garrafas, embalagem: EMBALAGENS[n.caixa].nome, volumes: n.volumes })),
   }));
   if (!prontas.length) return { ok: false, executado: false, recusadas };
   if (args.confirmar !== true) return { ok: true, executado: false, previa: true, agrupamentos: previa, recusadas };
@@ -388,9 +430,9 @@ async function criarExpedicao(args: any, tiny: Tiny) {
       try {
         await tiny.alterarExpedicao(ag.id, exp.id, {
           volume: { embalagem: { id: e.id, tipo: 2 }, largura: e.largura, altura: e.altura, comprimento: e.comprimento,
-            pesoBruto: e.pesoBruto, quantidadeVolumes: 1 },
+            pesoBruto: e.pesoBruto, quantidadeVolumes: n.volumes },
         });
-        linhas.push({ nf: n.numero, embalagem: e.nome });
+        linhas.push({ nf: n.numero, embalagem: e.nome, volumes: n.volumes });
       } catch (err: any) {
         linhas.push({ nf: n.numero, erro: `embalagem não definida: ${err.message}` });
       }
@@ -419,7 +461,7 @@ export const ferramentas: Ferramenta[] = [
   {
     name: 'tiny_corrigir_pedido_b2c',
     description:
-      'ESCRITA. Corrige pedido B2C (pessoa física) importado do Shopify, situação 0 ou 3 e sem NF: divide preços, frete, desconto e outras despesas por 1,195 (IPI por fora) para o total ficar igual ao Shopify ou até R$ 0,01 abaixo, põe o depósito Grupo K e, se informado, corrige número, complemento e bairro do endereço. Não mexe em cliente, SKU, quantidades, forma de envio nem no cadastro. Relê e verifica depois de salvar. Sem confirmar: true, só mostra a prévia.',
+      'ESCRITA. Corrige pedido B2C (pessoa física) importado do Shopify, situação 0 ou 3 e sem NF: divide preços, frete, desconto e outras despesas por 1,195 (IPI por fora) para o total ficar igual ao Shopify ou até R$ 0,01 abaixo, põe o depósito Grupo K e, se informado, corrige número, complemento e bairro do endereço. Com trocarParaSedex: true, troca o envio para Correios / SEDEX (pedidos que vieram do Shopify como "Sedex 12"). Não mexe em cliente, SKU, quantidades nem no cadastro. Relê e verifica depois de salvar. Sem confirmar: true, só mostra a prévia.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -429,6 +471,7 @@ export const ferramentas: Ferramenta[] = [
           type: 'object', description: 'Opcional: valores certos vindos do Shopify',
           properties: { numero: { type: 'string' }, complemento: { type: 'string' }, bairro: { type: 'string' } },
         },
+        trocarParaSedex: { type: 'boolean', description: 'true quando o frete do Shopify é "Sedex 12": troca para Correios / SEDEX' },
         confirmar: { type: 'boolean' },
       },
       required: ['idPedido', 'valorShopify'],
@@ -438,7 +481,7 @@ export const ferramentas: Ferramenta[] = [
   {
     name: 'tiny_desmembrar_pedido',
     description:
-      'ESCRITA. Separa pedido B2C do Shopify com mais de 6 garrafas em partes de até 6 (6 + 6 + resto), uma NF por caixa. A parte 1 fica no pedido original (vínculo com o Shopify, frete e resto do desconto); as demais viram pedidos novos com a observação "Parte k/n do pedido Shopify #X". O pedido precisa estar com o total igual ao Shopify (rode tiny_corrigir_pedido_b2c antes). Sem confirmar: true, só mostra a prévia.',
+      'ESCRITA. Separa pedido B2C do Shopify com mais de 6 garrafas enviado pelos Correios (uma etiqueta por NF) em partes de até 6 (6 + 6 + resto), uma NF por caixa. Olist Envios não separa: devolve nadaAFazer e a quantidade de volumes da expedição. Outras formas de envio: recusa (manual). A parte 1 fica no pedido original (vínculo com o Shopify, frete e resto do desconto); as demais viram pedidos novos com a observação "Parte k/n do pedido Shopify #X". O pedido precisa estar com o total igual ao Shopify (rode tiny_corrigir_pedido_b2c antes). Sem confirmar: true, só mostra a prévia.',
     inputSchema: {
       type: 'object',
       properties: { idPedido: { type: 'integer' }, valorShopify: { type: 'number' }, confirmar: { type: 'boolean' } },
@@ -449,7 +492,7 @@ export const ferramentas: Ferramenta[] = [
   {
     name: 'tiny_criar_expedicao',
     description:
-      'ESCRITA. Cria agrupamentos de expedição (um por forma de envio) com NFs B2C autorizadas e define em cada uma a Caixa de Transporte QTZ 750 de 1, 2, 4 ou 6 garrafas e 1 volume. Não conclui a expedição nem gera etiqueta. Sem confirmar: true, só mostra a prévia.',
+      'ESCRITA. Cria agrupamentos de expedição (um por forma de envio) com NFs B2C autorizadas e define em cada uma a Caixa de Transporte QTZ 750 de 1, 2, 4 ou 6 garrafas. NF até 6 garrafas: 1 volume. Olist Envios acima de 6: NF única com um volume por caixa (só se as caixas forem do mesmo tamanho). Correios acima de 6: recusa (devia ter sido separado). Não conclui a expedição nem gera etiqueta. Sem confirmar: true, só mostra a prévia.',
     inputSchema: {
       type: 'object',
       properties: { idsNotas: { type: 'array', items: { type: 'integer' } }, confirmar: { type: 'boolean' } },
