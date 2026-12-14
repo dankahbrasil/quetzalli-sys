@@ -408,16 +408,25 @@ function logisticaCom(atual: any, idFormaFrete: number) {
 }
 
 /** Repara agrupamentos já criados: devolve a forma de frete da NF às expedições que ficaram sem, mantendo o volume. */
-async function repararAgrupamentos(idsAg: number[], confirmar: boolean, tiny: Tiny) {
+async function repararAgrupamentos(idsAg: number[], confirmar: boolean, tiny: Tiny, troca?: { formaFrete: number; notas: number[] }) {
   const linhas: any[] = [];
   for (const idAg of idsAg) {
     const ag = await tiny.obterAgrupamento(idAg);
     for (const exp of ag.expedicoes ?? []) {
       const idNota = Number(exp.notaFiscal?.id ?? exp.idObjeto);
       const base = { agrupamento: ag.identificacao, nf: exp.notaFiscal?.numero, idNota };
-      if (exp.logistica?.formaFrete?.id) { linhas.push({ ...base, ok: 'já tem forma de frete' }); continue; }
-      const nf = await tiny.obterNota(idNota);
-      const ff = Number(nf.idFormaFrete) || 0;
+      let ff: number;
+      if (troca) {
+        // Troca explícita de serviço (ex.: SEDEX 12 -> SEDEX) só nas NFs pedidas, mesma transportadora.
+        if (!troca.notas.includes(idNota)) continue;
+        if (Number(exp.logistica?.formaFrete?.id) === troca.formaFrete) { linhas.push({ ...base, ok: 'já está nessa forma de frete' }); continue; }
+        ff = troca.formaFrete;
+        (base as any).de = exp.logistica?.formaFrete?.nome ?? '(vazio)';
+      } else {
+        if (exp.logistica?.formaFrete?.id) { linhas.push({ ...base, ok: 'já tem forma de frete' }); continue; }
+        const nf = await tiny.obterNota(idNota);
+        ff = Number(nf.idFormaFrete) || 0;
+      }
       if (!ff) { linhas.push({ ...base, erro: 'NF sem forma de frete' }); continue; }
       if (!confirmar) { linhas.push({ ...base, formaFrete: ff, previa: true }); continue; }
       const v = exp.volume ?? {};
@@ -434,7 +443,8 @@ async function repararAgrupamentos(idsAg: number[], confirmar: boolean, tiny: Ti
       const conf = await tiny.obterAgrupamento(idAg);
       for (const exp of conf.expedicoes ?? []) {
         const l = linhas.find(x => x.idNota === Number(exp.notaFiscal?.id ?? exp.idObjeto) && x.corrigido);
-        if (l && !exp.logistica?.formaFrete?.id) { l.corrigido = false; l.erro = 'forma de frete continua vazia'; }
+        if (l && Number(exp.logistica?.formaFrete?.id) !== l.formaFrete) { l.corrigido = false; l.erro = `forma de frete ficou "${exp.logistica?.formaFrete?.nome ?? 'vazia'}"`; }
+        else if (l) l.para = exp.logistica?.formaFrete?.nome;
         if (l && !exp.volume?.embalagem?.id) { l.erro = (l.erro ? l.erro + '; ' : '') + 'embalagem sumiu'; }
       }
     }
@@ -449,7 +459,10 @@ async function criarExpedicao(args: any, tiny: Tiny) {
     return (Array.isArray(v) ? v : [v]).map(Number).filter(Boolean);
   };
   const idsAg = listaNum(args.idsAgrupamentos);
-  if (idsAg.length) return repararAgrupamentos(idsAg, args.confirmar === true, tiny);
+  if (idsAg.length) {
+    const ffTroca = Number(args.formaFrete) || 0;
+    return repararAgrupamentos(idsAg, args.confirmar === true, tiny, ffTroca ? { formaFrete: ffTroca, notas: listaNum(args.idsNotas) } : undefined);
+  }
   const ids: number[] = (args.idsNotas ?? []).map(Number).filter(Boolean);
   if (!ids.length) return { ok: false, erro: 'Informe idsNotas.' };
 
