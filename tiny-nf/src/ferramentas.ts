@@ -8,7 +8,7 @@
 //   tiny_criar_expedicao      agrupamento de expedição com a caixa certa em cada NF (sem concluir)
 
 import {
-  CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio, r4,
+  CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio, r4, FATOR_IPI,
   montarCorrecao, montarCorrecaoPreco, planoDesmembramento, r2, somaConfere, volumesOlist, type ItemValor, type Parte, type ValoresPedido,
 } from './regras.ts';
 import { Tiny } from './tiny.ts';
@@ -209,12 +209,14 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
   };
   const diag = diagnosticarTotal(Number(p.valorTotalPedido), S);
   if (diag === 'correto') return { ok: true, executado: false, nadaAFazer: true, ...resumo, totalEstimado: Number(p.valorTotalPedido) };
-  if (diag === 'nao_reconhecido') {
+  // Já corrigido antes e a poucos centavos do Shopify (arredondamento do Tiny): só ajuste fino.
+  const ajusteFino = diag === 'nao_reconhecido' && Math.abs(Number(p.valorTotalPedido) - S) <= 0.1;
+  if (diag === 'nao_reconhecido' && !ajusteFino) {
     return { ok: false, executado: false, erro: `Total do Tiny ${p.valorTotalPedido} não é o Shopify ${S} nem o Shopify com IPI por cima. Conferir itens e valores à mão.` };
   }
   const c = montarCorrecaoPreco(atual, S);
   if ('erro' in c) return { ok: false, executado: false, ...resumo, erro: c.erro };
-  const novos: ValoresPedido = { ...atual, itens: c.itens };
+  let novos: ValoresPedido = { ...atual, itens: c.itens };
   const mudancas: Mudanca[] = atual.itens.map((it, k) => ({ campo: `preço ${it.sku}`, de: it.valorUnitario, para: c.itens[k].valorUnitario }));
   const mantidos = { desconto: atual.desconto, frete: atual.frete, outrasDespesas: atual.outras };
   const obs = 'Desconto, frete e outras despesas ficam como vieram (a API não altera); o preço compensa para o total da NF bater com o Shopify.';
@@ -222,13 +224,27 @@ async function corrigirPedidoB2C(args: any, tiny: Tiny) {
     return { ok: true, executado: false, previa: true, ...resumo, totalEstimado: c.totalEstimado, mudancas, mantidos, observacao: obs };
   }
 
-  await tiny.atualizarItensPedido(id, (p.itens ?? []).map((i: any, k: number) => ({
+  const gravar = (itens: ItemValor[]) => tiny.atualizarItensPedido(id, (p.itens ?? []).map((i: any, k: number) => ({
     produto: { id: i.produto?.id, tipo: i.produto?.tipo ?? 'P' },
     quantidade: Number(i.quantidade),
-    valorUnitario: c.itens[k].valorUnitario,
+    valorUnitario: itens[k].valorUnitario,
     infoAdicional: i.infoAdicional ?? '',
   })));
+  await gravar(novos.itens);
   let depois = await tiny.obterPedido(id);
+  // O Tiny arredonda o IPI por item; se o total gravado escapou da tolerância, ajusta o preço
+  // de uma linha pela diferença real e grava de novo (até 4 vezes).
+  for (let t = 0; t < 4 && diagnosticarTotal(Number(depois.valorTotalPedido), S) !== 'correto'; t++) {
+    const T = Number(depois.valorTotalPedido);
+    const j = Math.max(0, novos.itens.findIndex(i => i.quantidade === Math.min(...novos.itens.map(x => x.quantidade))));
+    const it = novos.itens[j];
+    const passo = r4(((S - 0.004) - T) / FATOR_IPI / it.quantidade) || (T > S ? -0.0001 : 0.0001);
+    const itens = novos.itens.map((x, n) => n === j ? { ...x, valorUnitario: r4(x.valorUnitario + passo) } : x);
+    mudancas.push({ campo: `ajuste fino ${it.sku}`, de: it.valorUnitario, para: itens[j].valorUnitario });
+    novos = { ...novos, itens };
+    await gravar(itens);
+    depois = await tiny.obterPedido(id);
+  }
   const parcelas = await acertarParcelas(tiny, depois);
   if (parcelas) { mudancas.push(parcelas); depois = await tiny.obterPedido(id); }
 

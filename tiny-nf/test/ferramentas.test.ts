@@ -70,8 +70,9 @@ class FakeTiny {
       const velho = p.itens.find((i: any) => i.produto.id === x.produto.id);
       return { ...velho, quantidade: x.quantidade, valorUnitario: x.valorUnitario };
     });
-    p.valorTotalPedido = totalTiny(p);
+    p.valorTotalPedido = r2(totalTiny(p) + (this.desvio.shift() ?? 0));
   }
+  desvio: number[] = [];
   async atualizarPedido(id: number, corpo: any) {
     this.pedidos.get(id).pagamento.parcelas = corpo.pagamento.parcelas;
   }
@@ -240,4 +241,23 @@ test('pedido.alterar recebe XML com listas repetidas, escape e sem campos vazios
     + '<atualizar_cliente>N</atualizar_cliente></cliente><itens><item><codigo>S1</codigo><valor_unitario>75.23</valor_unitario></item>'
     + '<item><codigo>S2</codigo><valor_unitario>1.00</valor_unitario></item></itens><marcadores></marcadores>'
     + '<valor_desconto>78.37</valor_desconto><obs></obs></pedido>');
+});
+
+test('corrigir: Tiny arredonda diferente (-0,02) e a ferramenta faz ajuste fino até fechar', async () => {
+  const t = new FakeTiny(pedidoBase());
+  t.desvio = [-0.02];
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: 139.32, confirmar: true }, t as any);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(r.mudancas.some((m: any) => m.campo.startsWith('ajuste fino')));
+  assert.ok(r.totalFinal <= 139.32 && r.totalFinal >= 139.31);
+});
+
+test('corrigir: pedido já corrigido a 0,02 do Shopify (caso #11083) aceita ajuste fino', async () => {
+  const p = pedidoBase({ itens: [
+    { produto: { id: 539004560, sku: TEQ, descricao: 'T' }, quantidade: 2, valorUnitario: 78.89 },
+    { produto: { id: 747142402, sku: CAC, descricao: 'C' }, quantidade: 1, valorUnitario: 56.96 },
+  ], valorDesconto: 77.38 });
+  const S = r2(p.valorTotalPedido + 0.02);
+  const r: any = await ferramenta('tiny_corrigir_pedido_b2c').handler({ idPedido: 1, valorShopify: S, confirmar: true }, new FakeTiny(p) as any);
+  assert.equal(r.ok, true, JSON.stringify(r));
 });
