@@ -34,7 +34,8 @@ export class Tiny {
   private cfg: TinyConfig;
   constructor(cfg: TinyConfig) {
     this.cfg = cfg;
-    this.f = cfg.fetch ?? fetch;
+    // fetch solto como método perde o "this" no Cloudflare Workers (Illegal invocation)
+    this.f = cfg.fetch ?? ((input, init) => fetch(input, init));
   }
 
   async v3<T = any>(metodo: 'GET' | 'POST' | 'PUT', caminho: string, corpo?: unknown): Promise<T> {
