@@ -1,5 +1,7 @@
 # tiny-nf: faturamento sem navegador
 
+> **Status (14/12/2026): `tiny_corrigir_pedido_b2c` e `tiny_desmembrar_pedido` NÃO funcionam.** No primeiro uso real (pedido 9737 / Shopify #11148), o `pedido.alterar.php` da API v2 recusou todos os formatos testados (JSON e XML em `pedido`, `dados` com `{"dados_pedido": ...}`) com `codigo_erro 31, "Dados do pedido não informados", campo "dados_pedido"`. A documentação da Olist (`api-docs.erp.olist.com/api-v2/pedidos/alterar-pedido`) não bate com o comportamento real. Até haver um formato confirmado, a correção de preço/desconto continua pelo navegador (skill antiga com Claude in Chrome). A leitura pela v2 (`pedido.obter.php`) funciona.
+
 Três ferramentas novas para o conector do Tiny (worker `quetzalli-tiny`). Com elas, a skill `emissao-nf-quetzalli` roda inteira pela API, sem usar o Claude in Chrome.
 
 | Ferramenta | O que faz |
