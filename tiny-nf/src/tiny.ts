@@ -93,6 +93,19 @@ export class Tiny {
   /** POST /contas-receber/{id}/baixar (204). Campos omitidos usam os valores da própria conta. */
   baixarContaReceber(id: number, corpo: unknown) { return this.v3('POST', `/contas-receber/${id}/baixar`, corpo); }
 
+  // Estoque, cadastro e custo (src/estoque.ts)
+  listarProdutos(q: Record<string, string | number>) { return this.v3('GET', `/produtos?${qs(q)}`); }
+  obterProduto(id: number) { return this.v3('GET', `/produtos/${id}`); }
+  criarProduto(corpo: unknown) { return this.v3<{ id: number; codigo: string }>('POST', '/produtos', corpo); }
+  atualizarProduto(id: number, corpo: unknown) { return this.v3('PUT', `/produtos/${id}`, corpo); }
+  /** POST /produtos/{id}/custos: registra preço de custo e custo médio (histórico de custos). */
+  incluirCusto(id: number, custos: unknown[]) { return this.v3('POST', `/produtos/${id}/custos`, custos); }
+  obterEstoque(id: number) { return this.v3('GET', `/estoque/${id}`); }
+  /** POST /estoque/{id}: tipo E, S ou B, quantidade, precoUnitario, observacoes, deposito {id}. */
+  lancarEstoque(id: number, corpo: unknown) { return this.v3<{ idLancamento: number }>('POST', `/estoque/${id}`, corpo); }
+  logsEstoque(id: number, q: Record<string, string | number>) { return this.v3('GET', `/estoque/${id}/logs-movimentacao?${qs(q)}`); }
+  marcarNota(id: number, descricoes: string[]) { return this.v3('POST', `/notas/${id}/marcadores`, descricoes.map(descricao => ({ descricao }))); }
+
   async obterPedidoV2(id: number): Promise<any> {
     const ret = await this.v2('pedido.obter.php', { id: String(id) });
     return ret.pedido;
@@ -129,6 +142,10 @@ function elementoXml(nome: string, valor: unknown): string {
 
 export function pedidoParaXml(pedido: unknown): string {
   return '<?xml version="1.0" encoding="UTF-8"?>' + elementoXml('pedido', pedido);
+}
+
+function qs(q: Record<string, string | number>): string {
+  return new URLSearchParams(Object.entries(q).map(([k, v]) => [k, String(v)])).toString();
 }
 
 function safeJson(t: string): any {

@@ -15,7 +15,7 @@ export interface ContextoWorker {
 export function ferramentasDoWorker(ctx: () => Omit<ContextoWorker, 'env'>) {
   return ferramentas.map(f => ({
     name: f.name,
-    write: true,
+    write: f.description.startsWith('ESCRITA'),
     description: f.description,
     inputSchema: f.inputSchema,
     run: async (env: any, args: any) => {

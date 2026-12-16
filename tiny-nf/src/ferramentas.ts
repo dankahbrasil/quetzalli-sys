@@ -7,6 +7,7 @@
 //                             Olist Envios não separa (uma NF, vários volumes)
 //   tiny_criar_expedicao      agrupamento de expedição com a caixa certa em cada NF (sem concluir)
 //   tiny_baixar_contas_receber baixa de contas a receber já recebidas (src/financeiro.ts)
+//   tiny_lancar_nf_entrada, tiny_criar_produto, tiny_atualizar_produto, tiny_auditar_cadastro (src/estoque.ts)
 
 import {
   CORREIOS_SEDEX, DEPOSITO_PADRAO, EMBALAGENS, caixaPara, contarGarrafas, diagnosticarTotal, modoEnvio, r4, FATOR_IPI,
@@ -14,6 +15,7 @@ import {
 } from './regras.ts';
 import { Tiny } from './tiny.ts';
 import { ferramentasFinanceiro } from './financeiro.ts';
+import { ferramentasEstoque } from './estoque.ts';
 
 export interface Mudanca { campo: string; de: unknown; para: unknown }
 
@@ -699,6 +701,7 @@ export const ferramentas: Ferramenta[] = [
     handler: criarExpedicao,
   },
   ...ferramentasFinanceiro,
+  ...ferramentasEstoque,
 ];
 
 /** Compara campo de endereço ignorando acento, maiúscula e pontuação; bairro cortado pelo Tiny (30 caracteres) vale. */

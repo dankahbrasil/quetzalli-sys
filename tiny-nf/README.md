@@ -73,3 +73,18 @@ Precisa do Node 22.6 ou mais novo (roda TypeScript direto com `--experimental-st
 - Volumes errados na NF não se corrigem pela API. NF com volume diferente de 1 vira pendência.
 - Pedido B2B continua manual (skill `nf-b2b-quetzalli`).
 - Nome ou CPF do cliente, SKU e quantidade nunca são alterados; divergência vira pendência.
+
+## Estoque, cadastro e custo (`src/estoque.ts`)
+
+| Ferramenta | O que faz |
+|---|---|
+| `tiny_lancar_nf_entrada` | **Compra** (`idNota`): entrada na Consolação; CFOP 1122/2122 (entregue direto na Brunholi) entra no depósito BB. **Lote** (`idNotaRetorno` 1902 + `idNotaIndustrializacao` 1124): baixa o consumo do BB, dá entrada no acabado (Grupo K) com custo do lote = retorno + industrialização (selo, lacre e pallet inclusos) menos o ICMS da 1124, e grava o custo (`custoMedio`: `ponderado` ou `lote`). |
+| `tiny_criar_produto` | Cria produto com SKU `TIPO-MARCA-FAMILIA-VOLUME(5)-SEQ(3)` e a próxima sequência livre; tipo e categoria saem do prefixo (MPA, EMB, PRD, PDT, ATV, IND). |
+| `tiny_atualizar_produto` | Troca SKU, descrição, categoria ou unidade. SKU de PRD só com `forcarProdutoVenda`. |
+| `tiny_auditar_cadastro` | Leitura: sem SKU, fora do padrão, prefixo MAP, duplicado, sem categoria, custo zero. |
+
+Regras:
+- A API v3 não vincula item de NF de entrada a produto. Por isso o lançamento é feito por movimento de estoque (`POST /estoque/{id}`) com a marca `[QTZ-ENTRADA NF numero/serie CNPJ]` na observação. Antes de lançar, a ferramenta lê os logs do produto e pula a NF que já tem a marca ou lançamento da própria NF (`idOrigem`). Depois marca a NF com "Estoque lançado". **Não use o botão "Lançar estoque" do Tiny numa NF lançada por aqui.**
+- Item sem produto: vínculo informado (`vinculos`), vínculo da NF ou de/para do fornecedor (`src/depara.ts`, por id de produto). Código ambíguo (limão 1624-1) vira pendência com as opções. A NF entra inteira ou não entra.
+- Desvio acima de 10% (preço de compra, valor do retorno ou custo do lote contra o custo médio) exige `aceitarAlertas: true`.
+- Manifestação do destinatário não existe na API v3: continua no Tiny (Notas de entrada).

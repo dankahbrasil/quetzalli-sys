@@ -14,7 +14,7 @@ subprocess.run([str(raiz.parent / 'node_modules/.bin/esbuild'), str(raiz / 'inte
                 '--format=iife', '--global-name=QTZ_NF', '--target=es2022', f'--outfile={pacote}'], check=True)
 
 registro = '''
-// ---- tiny-nf: faturamento sem navegador (tiny_corrigir_pedido_b2c, tiny_desmembrar_pedido, tiny_criar_expedicao, tiny_baixar_contas_receber)
+// ---- tiny-nf: faturamento sem navegador (tiny_corrigir_pedido_b2c, tiny_desmembrar_pedido, tiny_criar_expedicao, tiny_baixar_contas_receber, tiny_lancar_nf_entrada, tiny_criar_produto, tiny_atualizar_produto, tiny_auditar_cadastro)
 ''' + pacote.read_text() + '''
 for (const t of QTZ_NF.ferramentasDoWorker(() => ({ tiny, audit }))) {
   if (!TOOLS.some((x) => x.name === t.name)) TOOLS.push(t);
